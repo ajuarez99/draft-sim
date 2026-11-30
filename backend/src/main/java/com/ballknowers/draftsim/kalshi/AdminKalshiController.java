@@ -37,8 +37,11 @@ public class AdminKalshiController {
     private final KalshiPoller poller;
     private final KalshiRepository repo;
     private final KalshiClient client;
+    private final KalshiNewsDetector detector;
 
-    public AdminKalshiController(KalshiService service, KalshiPoller poller, KalshiRepository repo, KalshiClient client) {
+    public AdminKalshiController(KalshiService service, KalshiPoller poller, KalshiRepository repo, KalshiClient client,
+                                 KalshiNewsDetector detector) {
+        this.detector = detector;
         this.service = service;
         this.poller = poller;
         this.repo = repo;
@@ -48,7 +51,7 @@ public class AdminKalshiController {
     @GetMapping("/status")
     public Map<String, Object> status() {
         KalshiRepository.QuoteStats q = repo.quoteStats();
-        return body("poller", poller.status(),
+        return body("poller", poller.status(), "detector", detector.status(),
                 "quotesStored", q.rows(), "firstQuoteAt", q.first(), "lastQuoteAt", q.last(),
                 "series", KalshiClient.NBA_PROP_SERIES, "kalshiClockOffsetSeconds", client.clockOffsetSeconds(),
                 "defaultThreshold", new BigDecimal("0.03"), "defaultWindowMinutes", 30,
@@ -68,6 +71,15 @@ public class AdminKalshiController {
         int interval = req.intervalSeconds() == null ? 15 : req.intervalSeconds();
         int maxHours = req.maxHours() == null ? KalshiPoller.DEFAULT_MAX_HOURS : req.maxHours();
         return ResponseEntity.ok(poller.start(interval, series, maxHours));
+    }
+
+    public record DetectorRequest(Boolean running) {}
+
+    /** Pauses or resumes the automatic news detector. In memory: a restart goes back to KALSHI_AUTO_DETECT. */
+    @PostMapping("/detector")
+    public ResponseEntity<?> detector(@RequestBody DetectorRequest req) {
+        if (req == null || req.running() == null) return bad("bad_request", "running is required");
+        return ResponseEntity.ok(req.running() ? detector.start() : detector.stop());
     }
 
     @GetMapping("/games")
@@ -113,7 +125,7 @@ public class AdminKalshiController {
         if (note.length() > 500) return bad("bad_note", "note is limited to 500 characters");
         String player = req.player();
         if (player != null && player.length() > 80) return bad("bad_player", "player is limited to 80 characters");
-        return ResponseEntity.status(HttpStatus.CREATED).body(service.logNews(t, player, note, at, minutesAgo));
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.logNews(t, player, note, at, minutesAgo, "manual"));
     }
 
     @DeleteMapping("/news/{id}")

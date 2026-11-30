@@ -5318,9 +5318,29 @@ export type KalshiPollerStatus = {
   rowsPrunedAtStart: number
 }
 
+/** KalshiNewsDetector.Status */
+export type KalshiDetectorStatus = {
+  running: boolean
+  tickSeconds: number
+  lastTickAt: string | null
+  lastError: string | null
+  preGameGames: string[]
+  unmatchedKalshiTeams: string[]
+  marketsWatched: number
+  tickersTracked: number
+  detections: number
+  lastDetectionAt: string | null
+  windowSeconds: string
+  threshold: string
+  minMarkets: number
+  minShare: number
+  cooldownMinutes: number
+}
+
 /** AdminKalshiController.status() body */
 export type KalshiStatus = {
   poller: KalshiPollerStatus
+  detector: KalshiDetectorStatus
   quotesStored: number
   firstQuoteAt: string | null
   lastQuoteAt: string | null
@@ -5351,7 +5371,7 @@ export type KalshiProp = {
 }
 
 /** KalshiRepository.News */
-export type KalshiNews = { id: number; ts: string; team: string; player: string | null; note: string }
+export type KalshiNews = { id: number; ts: string; team: string; player: string | null; note: string; source: 'manual' | 'auto' }
 
 /** KalshiService.Logged */
 export type KalshiLogged = { news: KalshiNews; props: KalshiProp[]; marketsStored: number }
@@ -5418,6 +5438,13 @@ export const setKalshiPoller = (token: string, running: boolean, intervalSeconds
     headers: kalshiHeaders(token, true),
     body: JSON.stringify({ running, intervalSeconds, maxHours, series }),
   }).then(adminJson<KalshiPollerStatus>)
+
+export const setKalshiDetector = (token: string, running: boolean) =>
+  apiFetch('/api/admin/kalshi/detector', {
+    method: 'POST',
+    headers: kalshiHeaders(token, true),
+    body: JSON.stringify({ running }),
+  }).then(adminJson<KalshiDetectorStatus>)
 
 export const getKalshiGames = (token: string) =>
   apiFetch('/api/admin/kalshi/games', { headers: kalshiHeaders(token) }).then(adminJson<KalshiGame[]>)

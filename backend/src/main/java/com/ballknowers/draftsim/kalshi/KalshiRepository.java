@@ -20,7 +20,8 @@ public class KalshiRepository {
         this.jdbc = jdbc;
     }
 
-    public record News(long id, Instant ts, String team, String player, String note) {}
+    /** {@code source}: manual (logged on the page) or auto (KalshiNewsDetector). */
+    public record News(long id, Instant ts, String team, String player, String note, String source) {}
 
     /** One stored quote change. Prices in dollars; any can be null. */
     public record Quote(Instant ts, BigDecimal yesBid, BigDecimal yesAsk) {}
@@ -30,23 +31,23 @@ public class KalshiRepository {
         return OffsetDateTime.ofInstant(i, ZoneOffset.UTC);
     }
 
-    public News insertNews(Instant ts, String team, String player, String note) {
+    public News insertNews(Instant ts, String team, String player, String note, String source) {
         Long id = jdbc.queryForObject(
-                "insert into kalshi_news (ts, team, player, note) values (?, ?, ?, ?) returning id",
-                Long.class, odt(ts), team, player, note);
-        return new News(id, ts, team, player, note);
+                "insert into kalshi_news (ts, team, player, note, source) values (?, ?, ?, ?, ?) returning id",
+                Long.class, odt(ts), team, player, note, source);
+        return new News(id, ts, team, player, note, source);
     }
 
     public List<News> listNews(int limit) {
-        return jdbc.query("select id, ts, team, player, note from kalshi_news order by ts desc limit ?",
+        return jdbc.query("select id, ts, team, player, note, source from kalshi_news order by ts desc limit ?",
                 (rs, i) -> new News(rs.getLong(1), rs.getObject(2, OffsetDateTime.class).toInstant(), rs.getString(3),
-                        rs.getString(4), rs.getString(5)), limit);
+                        rs.getString(4), rs.getString(5), rs.getString(6)), limit);
     }
 
     public Optional<News> findNews(long id) {
-        return jdbc.query("select id, ts, team, player, note from kalshi_news where id = ?",
+        return jdbc.query("select id, ts, team, player, note, source from kalshi_news where id = ?",
                 (rs, i) -> new News(rs.getLong(1), rs.getObject(2, OffsetDateTime.class).toInstant(), rs.getString(3),
-                        rs.getString(4), rs.getString(5)), id).stream().findFirst();
+                        rs.getString(4), rs.getString(5), rs.getString(6)), id).stream().findFirst();
     }
 
     public record NewsMarket(String ticker, String series, String label) {}

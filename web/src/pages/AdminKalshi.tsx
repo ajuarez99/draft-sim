@@ -7,6 +7,7 @@ import {
   getKalshiReport,
   getKalshiStatus,
   logKalshiNews,
+  setKalshiDetector,
   setKalshiPoller,
   type KalshiGame,
   type KalshiLogged,
@@ -116,6 +117,73 @@ function Caveats({ status }: { status: KalshiStatus }) {
         <li>Times are US Eastern.</li>
       </ul>
     </details>
+  )
+}
+
+// ---- Automatic detector ----------------------------------------------------------------------
+
+function Detector({ token, status, onChange }: { token: string; status: KalshiStatus; onChange: () => void }) {
+  const d = status.detector
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function toggle() {
+    setBusy(true)
+    setError(null)
+    try {
+      await setKalshiDetector(token, !d.running)
+      onChange()
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="panel kx-poller" aria-label="Automatic news detector">
+      <div className="panel-head">
+        <h2>Automatic news</h2>
+        <span className={`kx-pill${d.running ? ' kx-pill-on' : ''}`}>{d.running ? 'Watching' : 'Paused'}</span>
+      </div>
+      <p className="muted small">
+        Logs news by itself. Every {d.tickSeconds} s it reads every NBA prop on Kalshi for games that haven&rsquo;t tipped off
+        (ESPN&rsquo;s scoreboard decides). When at least {d.minMarkets} of one player&rsquo;s markets, and at least{' '}
+        {Math.round(d.minShare * 100)}% of them, move {Math.round(Number(d.threshold) * 100)}¢ or get pulled within{' '}
+        {d.windowSeconds} s, it logs that as news, timed at the first move. It adds ESPN&rsquo;s injury note when ESPN has
+        one. These thresholds are a starting guess, not tuned.
+      </p>
+      <div className="kx-row">
+        <button type="button" className="action-button" disabled={busy} onClick={toggle}>
+          {d.running ? 'Pause' : 'Resume'}
+        </button>
+      </div>
+      <dl className="kx-facts">
+        <div>
+          <dt>Last check</dt>
+          <dd className="mono">{when(d.lastTickAt)}</dd>
+        </div>
+        <div>
+          <dt>Pre-game games watched</dt>
+          <dd>{d.preGameGames.length === 0 ? 'none right now' : d.preGameGames.join(', ')}</dd>
+        </div>
+        <div>
+          <dt>Markets watched</dt>
+          <dd className="mono">{qty(d.marketsWatched)}</dd>
+        </div>
+        <div>
+          <dt>Detections since restart</dt>
+          <dd className="mono">{`${d.detections}${d.lastDetectionAt ? `, last ${when(d.lastDetectionAt)}` : ''}`}</dd>
+        </div>
+      </dl>
+      {d.unmatchedKalshiTeams.length > 0 && (
+        <p className="muted small">
+          Not watched because ESPN has no matching game (check the team-code mapping): {d.unmatchedKalshiTeams.join(', ')}
+        </p>
+      )}
+      {d.lastError && <p className="kx-warn small">Last check failed: {d.lastError}</p>}
+      {error && <div className="error">{error}</div>}
+    </section>
   )
 }
 
@@ -465,6 +533,7 @@ function NewsItem({ token, item, settings, onDeleted }: { token: string; item: K
           <div>
             {item.note || <span className="muted">No note</span>}
             {item.player && <span className="kx-pill">{item.player}</span>}
+            {item.source === 'auto' && <span className="kx-pill kx-pill-auto">Auto</span>}
           </div>
           <div className="muted small mono">{when(item.ts)}</div>
         </div>
@@ -490,6 +559,114 @@ function NewsItem({ token, item, settings, onDeleted }: { token: string; item: K
         </>
       )}
     </li>
+  )
+}
+
+// ---- Every event at once ---------------------------------------------------------------------
+
+type AllRow = { news: KalshiNews; report: KalshiReport | null; error: string | null }
+
+/** One line per logged event, then the totals: the "is this worth it" view, without opening each event. */
+function AnalyzeAll({ token, news, settings }: { token: string; news: KalshiNews[]; settings: Settings }) {
+  const [rows, setRows] = useState<AllRow[] | null>(null)
+  const [done, setDone] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const run = useRef(0)
+
+  async function analyseAll() {
+    const id = ++run.current
+    setBusy(true)
+    setDone(0)
+    const out: AllRow[] = news.map((n) => ({ news: n, report: null, error: null }))
+    setRows([...out])
+    // Two at a time: each report is itself a burst of Kalshi calls.
+    let next = 0
+    async function worker() {
+      while (next < out.length) {
+        const i = next++
+        try {
+          out[i] = { ...out[i], report: await getKalshiReport(token, out[i].news.id, settings.threshold, settings.windowMinutes, settings.allSeries) }
+        } catch (e) {
+          out[i] = { ...out[i], error: errorText(e) }
+        }
+        if (id !== run.current) return
+        setRows([...out])
+        setDone((d) => d + 1)
+      }
+    }
+    await Promise.all([worker(), worker()])
+    if (id === run.current) setBusy(false)
+  }
+
+  const finished = (rows ?? []).filter((r) => r.report)
+  const total = finished.reduce(
+    (acc, r) => {
+      const s = r.report!.summary
+      return {
+        moved: acc.moved + s.marketsMoved,
+        checked: acc.checked + s.marketsChecked,
+        stale: acc.stale + s.staleContracts,
+        edge: acc.edge + s.edgeEstimate,
+        fee: acc.fee + s.feeEstimate,
+      }
+    },
+    { moved: 0, checked: 0, stale: 0, edge: 0, fee: 0 },
+  )
+
+  return (
+    <div className="kx-all">
+      <div className="kx-row">
+        <button type="button" className="action-button" onClick={analyseAll} disabled={busy || news.length === 0}>
+          {busy ? `Analyzing ${done} of ${news.length}…` : 'Analyze all'}
+        </button>
+        <span className="muted small">One line per event, with the same settings as above.</span>
+      </div>
+      {rows && (
+        <div className="kx-scroll">
+          <table className="us-table kx-table">
+            <thead>
+              <tr>
+                <th scope="col">News</th>
+                <th scope="col" className="us-num">Moved</th>
+                <th scope="col" className="us-num">Median delay</th>
+                <th scope="col" className="us-num">Stale fills</th>
+                <th scope="col" className="us-num">Edge − fees (est.)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const s = r.report?.summary
+                return (
+                  <tr key={r.news.id}>
+                    <th scope="row">
+                      <span className="mono">{r.news.team}</span> <span className="muted small">{when(r.news.ts)}</span>
+                      {r.news.source === 'auto' && <span className="kx-pill kx-pill-auto">Auto</span>}
+                      {r.error && <div className="kx-warn small">{r.error}</div>}
+                      {r.report && !r.report.windowClosed && <div className="kx-warn small">window still open</div>}
+                    </th>
+                    <td className="us-num mono">{s ? `${s.marketsMoved} of ${s.marketsChecked}` : r.error ? '–' : '…'}</td>
+                    <td className="us-num mono">{s?.medianDelayHighSeconds == null ? '–' : `≤ ${s.medianDelayHighSeconds} s`}</td>
+                    <td className="us-num mono">{s ? qty(s.staleContracts) : '–'}</td>
+                    <td className="us-num mono">{s ? money(s.edgeEstimate - s.feeEstimate) : '–'}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+            {finished.length > 0 && (
+              <tfoot>
+                <tr>
+                  <th scope="row">{`All ${finished.length} analyzed`}</th>
+                  <td className="us-num mono">{`${total.moved} of ${total.checked}`}</td>
+                  <td className="us-num mono">–</td>
+                  <td className="us-num mono">{qty(total.stale)}</td>
+                  <td className={`us-num mono${total.edge - total.fee < 0 ? ' kx-warn' : ''}`}>{money(total.edge - total.fee)}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -533,6 +710,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
           All stats, not just points, when no player is set
         </label>
       </div>
+      <AnalyzeAll token={token} news={news} settings={settings} />
       {news.length === 0 ? (
         <p className="us-empty muted small">Nothing logged yet. When a beat writer posts injury or lineup news, log it above.</p>
       ) : (
@@ -633,6 +811,7 @@ export default function AdminKalshi() {
         <>
           <LogNews token={token} onLogged={() => void load(token)} />
           <NewsList token={token} news={news} status={status} onChange={() => void load(token)} />
+          <Detector token={token} status={status} onChange={() => void load(token)} />
           <Poller token={token} status={status} onChange={() => void load(token)} />
           <Caveats status={status} />
         </>

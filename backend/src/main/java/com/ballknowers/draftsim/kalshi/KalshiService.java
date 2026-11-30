@@ -95,10 +95,10 @@ public class KalshiService {
      * when given; otherwise the time is Kalshi's now minus {@code minutesAgo}. Never the JVM or browser clock: both
      * were 99 minutes slow on the machine this was built on (CR-03).
      */
-    public Logged logNews(String team, String player, String note, Instant at, int minutesAgo) {
+    public Logged logNews(String team, String player, String note, Instant at, int minutesAgo, String source) {
         Instant ts = at != null ? at : client.now().minusSeconds(minutesAgo * 60L);
         List<KalshiClient.Market> teamAll = teamMarkets(team, null);
-        KalshiRepository.News news = repo.insertNews(ts, team, blankToNull(player), note == null ? "" : note.trim());
+        KalshiRepository.News news = repo.insertNews(ts, team, blankToNull(player), note == null ? "" : note.trim(), source);
         repo.insertNewsMarkets(news.id(), teamAll);
         List<Prop> shown = teamAll.stream().filter(m -> labelMatches(m.label(), player)).map(Prop::of).toList();
         return new Logged(news, shown, teamAll.size());

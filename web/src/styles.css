@@ -7682,3 +7682,5 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-caveats summary { cursor: pointer; font-weight: 600; }
 .kx-caveats ul { margin-top: 8px; }
 .kx-nowrap { white-space: nowrap; }
+.kx-pill-auto { background: color-mix(in srgb, var(--brand) 18%, transparent); border-color: var(--brand); color: var(--brand); }
+.kx-all { margin: 4px 0 10px; }

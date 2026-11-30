@@ -78,3 +78,27 @@ Two findings that change the design:
 - A report for a news event at a time with real quote activity shows pre/post quotes, a delay bound and trade counts that
   match Kalshi's own candle/trade data for that window.
 - Poller start/stop works and writes only changed quotes.
+
+## Automatic news (added 2026-11-30, after Allan: "i dont want to do it")
+
+Manual logging was the part nobody would keep doing. `KalshiNewsDetector` now logs news by itself:
+
+- Every 10 s it reads every open NBA prop (7 series) and keeps only games ESPN's public scoreboard says are `pre`
+  (not tipped off). In-game props move constantly, so watching them would be noise.
+- `BurstDetector` (pure, tested) groups markets by player (ticker segment, same in every series). A burst is at least
+  3 of that player's markets, and at least 40% of them, moving 3¢ or being pulled within 120 s of the oldest snapshot
+  in the window. The news time is the first move. 30-minute cooldown per player. All thresholds ARBITRARY.
+- Each detection is a `kalshi_news` row with `source = 'auto'` (V53), labelled with ESPN's injury note when ESPN lists
+  that player. Stores no quote rows, so it can run all season. On by default; `KALSHI_AUTO_DETECT=false` turns it off;
+  the test JVM turns it off in build.gradle.kts.
+- Fails closed: a Kalshi market whose game ESPN doesn't know is never watched, and its event shows on the page. The
+  ESPN-to-Kalshi codes NO/SA/WSH were confirmed live; GS/NY/UTAH are guesses that will show up there if wrong.
+- "Analyze all" on the page runs every event's report and totals them.
+
+Sources considered: ESPN injuries JSON and the NBA's official injury-report PDFs both work but arrive after the
+tweets, so they label rather than time. Underdog NBA posts live only on X (paid API); its Bluesky mirror stopped on
+2026-03-04 and its site is articles, not a feed.
+
+Verified live 2026-11-30: watched only NOP @ SAC (the one game not yet tipped, 220 markets), ignored the in-progress
+games, matched every Kalshi team to ESPN. In a few minutes before tip-off it fired 0 times. That's a tiny sample; the
+false-positive rate and whether it catches real news are both UNMEASURED.

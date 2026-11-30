@@ -38,6 +38,8 @@ tasks.withType<Test> {
     // (see TestAdmin). A blank ADMIN_TOKEN in a dev shell would otherwise disable admin and make
     // the suite depend on the environment. A test that wants admin disabled overrides this with a blank.
     systemProperty("draftsim.admin.token", "it-admin-token")
+    // The Kalshi news detector polls Kalshi and ESPN from the moment the app is ready; no test should.
+    systemProperty("draftsim.kalshi.auto-detect.enabled", "false")
     // Every distinct @SpringBootTest configuration caches its own context, and each context opens a
     // Hikari pool of DB_POOL_SIZE (default 10) that stays open for the whole JVM. Postgres's default
     // max_connections is 100, so around ten cached contexts starve the rest -- which shows up as a
