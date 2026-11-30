@@ -207,6 +207,43 @@ class AbsenceCostTest {
         assertTrue(result.isEmpty(), "fewer than 2 started weeks never qualifies as a regular contributor");
     }
 
+    /**
+     * 2026-11-30, the Chet Holmgren case: started week 1, played only week 1, then missed every
+     * game of weeks 2-6 on the same roster. One start used to fail the two-start floor outright.
+     */
+    @Test
+    void aStarHurtAfterWeekOneQualifiesAndOutranksTheSameStarWhoWasNeverStarted() {
+        Set<Integer> rostered = weeksThrough(6);
+        Map<String, Set<Integer>> playedWeeks = Map.of("CHET", Set.of(1), "STASH", Set.of(1));
+        Map<String, Double> ppg = Map.of("CHET", 30.0, "STASH", 30.0);
+        List<Absence> absences = new ArrayList<>();
+        for (int wk = 2; wk <= 6; wk++) {
+            absences.add(new Absence("CHET", wk));
+            absences.add(new Absence("STASH", wk));
+        }
+        List<RosterMembership> memberships = List.of(
+                member(1, "CHET", rostered, Set.of(1)),
+                member(2, "STASH", rostered, Set.of()));
+
+        Map<Integer, RosterCost> result = AbsenceCost.compute(memberships, playedWeeks, ppg, absences);
+
+        assertNotNull(result.get(1), "started in the only week he played: a regular contributor");
+        assertEquals(5, result.get(1).players().get(0).weeksMissed());
+        assertEquals(150.0, result.get(1).totalPointsLost(), 1e-9); // 5 weeks x 30
+        assertNull(result.get(2), "never started: still a stash, costs nothing");
+    }
+
+    @Test
+    void aPlayerWhoNeverPlayedForThisRosterStillNeedsTwoStarts() {
+        // Picked up while already hurt: played week 1 for someone else, started once here while out.
+        List<RosterMembership> memberships = List.of(member(1, "P1", Set.of(2, 3, 4), Set.of(2)));
+        Map<String, Set<Integer>> playedWeeks = Map.of("P1", Set.of(1));
+        Map<String, Double> ppg = Map.of("P1", 20.0);
+        List<Absence> absences = List.of(new Absence("P1", 2), new Absence("P1", 3), new Absence("P1", 4));
+
+        assertTrue(AbsenceCost.compute(memberships, playedWeeks, ppg, absences).isEmpty());
+    }
+
     @Test
     void aStashStartedLessThanHalfHisRosteredAndPlayedWeeksAlsoCostsNothing() {
         // 2 started weeks, but rostered AND played for 9 -- well under half.

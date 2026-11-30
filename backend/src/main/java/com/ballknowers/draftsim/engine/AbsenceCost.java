@@ -137,13 +137,25 @@ public final class AbsenceCost {
      * nothing. The denominator is now only the rostered weeks in which he
      * actually played at least one game, which for that same player is 5, and
      * 5 &gt;= 5/2 qualifies.
+     *
+     * <p><b>Second bug fixed here (2026-11-30):</b> the floor of
+     * {@link #MIN_STARTED_WEEKS} starts could not be met by a star hurt after
+     * week 1. Chet Holmgren in "Ball Knowers" (NBA 2026) started week 1, played
+     * his three games, then missed every game of weeks 2-6 on the same roster:
+     * 1 start &lt; 2, so the award never saw him. Jaren Jackson Jr., Kawhi
+     * Leonard and Paolo Banchero in that league matched the same pattern. When he played for this roster in
+     * fewer weeks than the floor, the floor is now that number of weeks, so
+     * starting him in every week he played is enough. A player who played for
+     * this roster in no week at all keeps the full floor: nothing here
+     * shows this roster relied on him.
      */
     static boolean isRegularContributor(RosterMembership m, Map<String, Set<Integer>> playedWeeksByPlayer) {
         Set<Integer> playedWeeks = playedWeeksByPlayer.getOrDefault(m.playerId(), Set.of());
         if (playedWeeks.isEmpty()) return false; // played >= 1 game all season, implied
         long rosteredAndPlayed = m.rosteredWeeks().stream().filter(playedWeeks::contains).count();
         int started = m.startedWeeks().size();
-        if (started < MIN_STARTED_WEEKS) return false;
+        long minStarts = rosteredAndPlayed >= 1 ? Math.min(MIN_STARTED_WEEKS, rosteredAndPlayed) : MIN_STARTED_WEEKS;
+        if (started < minStarts) return false;
         return started >= rosteredAndPlayed / 2.0;
     }
 
