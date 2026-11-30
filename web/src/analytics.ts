@@ -84,6 +84,7 @@ const LEAGUE_ROUTES: RouteEntry[] = [
   { path: '/leagues/:sleeperLeagueId/weekly-pot', url: '/leagues/:league/weekly-pot', title: 'Weekly pot' },
   { path: '/admin/digest', url: '/admin/digest', title: 'Admin digest' },
   { path: '/admin/usage', url: '/admin/usage', title: 'Admin usage' },
+  { path: '/admin/kalshi', url: '/admin/kalshi', title: 'Admin Kalshi' },
 ]
 
 const HISTORY_ROUTES: RouteEntry[] = [

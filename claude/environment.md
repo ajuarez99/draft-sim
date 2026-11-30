@@ -33,6 +33,10 @@ up -d` as the durable local setup.
 `java -version`, `node --version`, `psql --version`, a `curl -sI` to
 `services.gradle.org` and `repo.maven.apache.org` settle it in under a minute.
 
+**Clock (2026-11-30): this machine's clock was measured 99 minutes slow** against server `Date` headers.
+Before any check that compares local time with an external service's timestamps, run `date -u` beside
+`curl -sI https://www.google.com | grep -i ^date`. `w32tm /resync` (admin) fixes it. See lessons.md #68.
+
 ## What does and does not work
 
 | | Status |

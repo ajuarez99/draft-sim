@@ -5299,3 +5299,153 @@ export const getPublicSeasonPage = (sport: HistoricalSport, slug: string) =>
 export const getYesterdayDaily = () => apiFetch('/api/history/public/daily/yesterday').then(json<YesterdayDaily[]>)
 
 export const getPublicGame = (id: number) => apiFetch(`/api/history/public/games/${id}`).then(json<PublicGame>)
+
+// ---- Kalshi stale-prop watcher (claude/kalshi-stale-watch.md). Mirrors kalshi/*.java records field for field. ----
+// Prices are dollars (0..1); quantities are contracts and can be fractional. Instants are ISO strings.
+
+/** KalshiPoller.Status */
+export type KalshiPollerStatus = {
+  running: boolean
+  intervalSeconds: number
+  series: string[]
+  startedAt: string | null
+  stopsAt: string | null
+  stoppedReason: string | null
+  lastPollAt: string | null
+  lastError: string | null
+  lastMarketCount: number
+  rowsWrittenSinceStart: number
+  rowsPrunedAtStart: number
+}
+
+/** AdminKalshiController.status() body */
+export type KalshiStatus = {
+  poller: KalshiPollerStatus
+  quotesStored: number
+  firstQuoteAt: string | null
+  lastQuoteAt: string | null
+  series: string[]
+  /** Kalshi's clock minus the server's, in seconds; null until Kalshi has answered once. */
+  kalshiClockOffsetSeconds: number | null
+  defaultThreshold: number
+  defaultWindowMinutes: number
+  retentionDays: number
+  staleTolerance: number
+  takerFeeRate: number
+}
+
+/** KalshiService.Game */
+export type KalshiGame = { eventSuffix: string; away: string; home: string }
+
+/** KalshiService.Prop */
+export type KalshiProp = {
+  ticker: string
+  series: string
+  label: string
+  yesBid: number | null
+  yesAsk: number | null
+  yesBidSize: number | null
+  yesAskSize: number | null
+  lastPrice: number | null
+  volume: number | null
+}
+
+/** KalshiRepository.News */
+export type KalshiNews = { id: number; ts: string; team: string; player: string | null; note: string }
+
+/** KalshiService.Logged */
+export type KalshiLogged = { news: KalshiNews; props: KalshiProp[]; marketsStored: number }
+
+/** KalshiService.MarketRow */
+export type KalshiMarketRow = {
+  ticker: string
+  series: string
+  label: string
+  resolution: 'seconds' | 'minute' | null
+  preBid: number | null
+  preAsk: number | null
+  postBid: number | null
+  postAsk: number | null
+  delayLowSeconds: number | null
+  delayHighSeconds: number | null
+  movedInNewsMinute: boolean
+  /** The first move was a side of the pre-news quote being cancelled, not a new price. */
+  pulled: boolean
+  tradedContracts: number | null
+  trades: number
+  staleContracts: number | null
+  staleTrades: number
+  staleCost: number | null
+  edgeEstimate: number | null
+  feeEstimate: number | null
+  problem: string | null
+}
+
+/** KalshiService.Summary */
+export type KalshiSummary = {
+  marketsChecked: number
+  marketsWithQuote: number
+  marketsMoved: number
+  medianDelayHighSeconds: number | null
+  staleContracts: number
+  edgeEstimate: number
+  feeEstimate: number
+}
+
+/** KalshiService.Report */
+export type KalshiReport = {
+  news: KalshiNews
+  threshold: number
+  windowMinutes: number
+  allSeries: boolean
+  windowClosed: boolean
+  marketsStored: number
+  marketsFromNow: boolean
+  marketsSkippedByCap: number
+  summary: KalshiSummary
+  rows: KalshiMarketRow[]
+}
+
+const kalshiHeaders = (token: string, body = false): HeadersInit =>
+  body ? { 'X-Admin-Token': token, 'Content-Type': 'application/json' } : { 'X-Admin-Token': token }
+
+export const getKalshiStatus = (token: string) =>
+  apiFetch('/api/admin/kalshi/status', { headers: kalshiHeaders(token) }).then(adminJson<KalshiStatus>)
+
+export const setKalshiPoller = (token: string, running: boolean, intervalSeconds?: number, maxHours?: number, series?: string[]) =>
+  apiFetch('/api/admin/kalshi/poller', {
+    method: 'POST',
+    headers: kalshiHeaders(token, true),
+    body: JSON.stringify({ running, intervalSeconds, maxHours, series }),
+  }).then(adminJson<KalshiPollerStatus>)
+
+export const getKalshiGames = (token: string) =>
+  apiFetch('/api/admin/kalshi/games', { headers: kalshiHeaders(token) }).then(adminJson<KalshiGame[]>)
+
+export const getKalshiProps = (token: string, team: string, player?: string) => {
+  const q = new URLSearchParams({ team })
+  if (player) q.set('player', player)
+  return apiFetch(`/api/admin/kalshi/props?${q}`, { headers: kalshiHeaders(token) }).then(adminJson<KalshiProp[]>)
+}
+
+export const getKalshiNews = (token: string) =>
+  apiFetch('/api/admin/kalshi/news', { headers: kalshiHeaders(token) }).then(adminJson<KalshiNews[]>)
+
+/** The time is set on the server, by Kalshi's clock, as now minus `minutesAgo`: never from this browser's clock. */
+export const logKalshiNews = (token: string, team: string, note: string, player?: string, minutesAgo = 0) =>
+  apiFetch('/api/admin/kalshi/news', {
+    method: 'POST',
+    headers: kalshiHeaders(token, true),
+    body: JSON.stringify({ team, note, player: player || null, minutesAgo }),
+  }).then(adminJson<KalshiLogged>)
+
+export const deleteKalshiNews = async (token: string, id: number) => {
+  const res = await apiFetch(`/api/admin/kalshi/news/${id}`, { method: 'DELETE', headers: kalshiHeaders(token) })
+  if (res.status === 204 || res.status === 404) return
+  await adminJson<unknown>(res)
+}
+
+export const getKalshiReport = (token: string, id: number, threshold: number, windowMinutes: number, allSeries: boolean) => {
+  const q = new URLSearchParams({ threshold: String(threshold), windowMinutes: String(windowMinutes), allSeries: String(allSeries) })
+  return apiFetch(`/api/admin/kalshi/news/${id}/report?${q}`, { headers: kalshiHeaders(token) }).then(adminJson<KalshiReport>)
+}

@@ -36,6 +36,7 @@ import ManagerHistory from './pages/ManagerHistory'
 import ManagerComparison from './pages/ManagerComparison'
 import AdminDigest from './pages/AdminDigest'
 import AdminUsage from './pages/AdminUsage'
+import AdminKalshi from './pages/AdminKalshi'
 import AppShell from './components/AppShell'
 import TimeMachineShell from './components/TimeMachineShell'
 import CrossSiteRedirect from './components/CrossSiteRedirect'
@@ -207,6 +208,8 @@ const leaguePages = (
     <Route path="/admin/digest" element={<AdminDigest />} />
     {/* Spec 076: the owner's usage counts, unlisted the same way. */}
     <Route path="/admin/usage" element={<AdminUsage />} />
+    {/* Kalshi stale-prop watcher (claude/kalshi-stale-watch.md), unlisted the same way. */}
+    <Route path="/admin/kalshi" element={<AdminKalshi />} />
   </>
 )
 // @routes:league-pages end

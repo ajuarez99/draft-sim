@@ -1305,3 +1305,25 @@ confirmed the landing views are stored.
 
 **The rule:** build the allowed set from the sender's real output, and test it by running every case the
 sender can produce through the server's check, not by listing the structure it came from.
+
+## 66. An external feed's "no value" placeholder parses as a real number
+
+Kalshi sends an empty bid as `0.0000` and an empty ask as `1.0000` (markets and candles alike). The Kalshi
+watcher's first build read them as prices: a pulled ask became a 1.00 "post-move mid" that turned a losing
+stale fill into +$14.50 of edge, and a missing bid made a no-taker at 0.01 count as 500 "stale" contracts.
+Same family as #4 (trusting a declared value over what it describes). Map placeholders to null at the parse
+boundary and give "the quote was pulled" its own meaning. Found by the code review (claude/kalshi-stale-watch-code-review.md CR-01).
+
+## 67. A time series that only has rows when something changed
+
+Kalshi's 1-minute candlesticks exist only for minutes in which the quote or a trade changed. Looking for the
+pre-news quote in "the 30 minutes before" dropped exactly the quiet markets most likely to be stale. When an
+API reports changes, look back far enough to find the last change, not a fixed window (CR-02).
+
+## 68. Check the machine clock before verifying anything time-windowed
+
+On 2026-11-30 this Windows machine's clock was 99 minutes behind Kalshi's and Google's `Date` headers. Every
+"now" timestamp was wrong, and a trade-count check still "matched" because both sides used the same wrong
+time. Compare `date -u` to a server `Date` header first (`curl -sI https://www.google.com | grep -i ^date`).
+Code that compares against an external service's timestamps should use that service's clock (the Kalshi
+client takes it from each response's `Date` header).
