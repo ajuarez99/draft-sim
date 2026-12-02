@@ -35,6 +35,13 @@ public class KalshiClient {
     public static final List<String> NBA_PROP_SERIES =
             List.of("KXNBAPTS", "KXNBAREB", "KXNBAAST", "KXNBA3PT", "KXNBAPRA", "KXNBASTL", "KXNBABLK");
 
+    /**
+     * Requests per second across the whole app (detector, poller, reports). ARBITRARY: hand-set under Kalshi's
+     * published basic-tier read limit, which has not been confirmed for this API.
+     */
+    static final int MAX_REQUESTS_PER_SECOND = 8;
+    /** Longest a single 429 may pause every caller, whatever Retry-After says. ARBITRARY. */
+    static final long MAX_PAUSE_SECONDS = 30;
     private static final int MAX_PAGES = 50;
     private static final Duration MARKETS_CACHE = Duration.ofSeconds(5);
 
@@ -42,6 +49,7 @@ public class KalshiClient {
     private final HttpClient http;
     private final ObjectMapper mapper;
     private final Map<String, CachedMarkets> marketsCache = new ConcurrentHashMap<>();
+    private final KalshiRateLimiter limiter = new KalshiRateLimiter(MAX_REQUESTS_PER_SECOND);
     /** Kalshi's clock minus ours, from each response's Date header (1 s resolution). See {@link #now()}. */
     private volatile long offsetMillis;
     private volatile boolean clockSynced;
@@ -155,7 +163,7 @@ public class KalshiClient {
             q.put("max_ts", Long.toString(maxTs));
             q.put("limit", "1000");
             if (cursor != null) q.put("cursor", cursor);
-            JsonNode body = get("/markets/trades", q);
+            JsonNode body = get("/markets/trades", q, false);
             for (JsonNode t : body.path("trades")) {
                 String created = text(t, "created_time");
                 Instant ts = created != null ? Instant.parse(created) : Instant.ofEpochSecond(t.path("ts").asLong());
@@ -174,7 +182,7 @@ public class KalshiClient {
         q.put("start_ts", Long.toString(startTs));
         q.put("end_ts", Long.toString(endTs));
         q.put("period_interval", "1");
-        JsonNode body = get("/series/" + enc(series) + "/markets/" + enc(ticker) + "/candlesticks", q);
+        JsonNode body = get("/series/" + enc(series) + "/markets/" + enc(ticker) + "/candlesticks", q, false);
         List<Candle> out = new ArrayList<>();
         for (JsonNode c : body.path("candlesticks")) {
             out.add(new Candle(c.path("end_period_ts").asLong(), ohlc(c.path("yes_bid"), true), ohlc(c.path("yes_ask"), false),
@@ -252,6 +260,11 @@ public class KalshiClient {
     // ---- http ---------------------------------------------------------------------------------
 
     private JsonNode get(String path, Map<String, String> query) {
+        return get(path, query, true);
+    }
+
+    /** {@code priority}: see {@link KalshiRateLimiter}. Report candle and trade reads pass false. */
+    private JsonNode get(String path, Map<String, String> query, boolean priority) {
         StringBuilder url = new StringBuilder(base).append(path);
         char sep = '?';
         for (var e : query.entrySet()) {
@@ -264,10 +277,12 @@ public class KalshiClient {
                 .GET().build();
         for (int attempt = 0; attempt < 4; attempt++) {
             try {
+                limiter.acquire(priority); // every send, retries included
                 HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
                 noteServerDate(res);
                 if (res.statusCode() == 429) {
-                    Thread.sleep(1000L << attempt);
+                    // Pause everyone, not just this thread; the next acquire() waits it out.
+                    limiter.pause(retryAfterNanos(res, attempt));
                     continue;
                 }
                 if (res.statusCode() / 100 != 2) {
@@ -282,6 +297,20 @@ public class KalshiClient {
             }
         }
         throw new KalshiException("Kalshi kept rate-limiting " + path);
+    }
+
+    /** Retry-After in whole seconds when Kalshi sends one (capped), else the old 1/2/4/8 s ladder. */
+    static long retryAfterNanos(HttpResponse<?> res, int attempt) {
+        long seconds = 1L << attempt;
+        var header = res.headers().firstValue("Retry-After");
+        if (header.isPresent()) {
+            try {
+                seconds = Long.parseLong(header.get().trim());
+            } catch (NumberFormatException ignored) {
+                // An HTTP-date form is not handled: the ladder applies.
+            }
+        }
+        return Duration.ofSeconds(Math.max(1, Math.min(seconds, MAX_PAUSE_SECONDS))).toNanos();
     }
 
     public static class KalshiException extends RuntimeException {

@@ -1327,3 +1327,21 @@ On 2026-11-30 this Windows machine's clock was 99 minutes behind Kalshi's and Go
 time. Compare `date -u` to a server `Date` header first (`curl -sI https://www.google.com | grep -i ^date`).
 Code that compares against an external service's timestamps should use that service's clock (the Kalshi
 client takes it from each response's `Date` header).
+
+## 69. A live "now" feed used to explain a past event needs a time limit on the evidence
+
+The Kalshi page's "likely reason" line joined each logged event to ESPN's *current* injury list by player
+name. ESPN's live list still had tags from July, so a weeks-old Day-To-Day tag would "explain" tonight's move
+and beat a clear price direction. On a past night it also printed a made-up head start ("posted 6681 min
+after Kalshi moved"). Any join of evidence to an event must bound the evidence by its own timestamp (here
+[event − 24 h, event + 6 h]). Found by the bug-hunt review, 2026-12-02 (claude/kalshi-timeline-code-review.md B1).
+
+## 70. A direction sign that compares two different kinds of value
+
+Bug class #1 again, in a new shape. To classify a prop as "down" or "up", the code compared a one-sided
+baseline (only an ask quoted) with a two-sided latest midpoint. A bid simply *appearing* read as the price
+falling, even when the ask had risen. Compare only like with like (sides quoted in both snapshots, else
+"flat"). The tests have to cover a side appearing, not just a side being pulled. The live data showed a
+third case too: the bid fell while the ask rose ("spread widened"). That is market makers backing off, not a
+direction, and calling it "down" told Allan a player was likely out when the market only knew news was
+pending (claude/kalshi-timeline-code-review.md S1, 2026-12-02).

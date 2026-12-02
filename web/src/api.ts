@@ -5371,7 +5371,16 @@ export type KalshiProp = {
 }
 
 /** KalshiRepository.News */
-export type KalshiNews = { id: number; ts: string; team: string; player: string | null; note: string; source: 'manual' | 'auto' }
+export type KalshiNews = {
+  id: number
+  ts: string
+  team: string
+  player: string | null
+  note: string
+  source: 'manual' | 'auto'
+  /** Who the event is about: the player, or for an auto event the name parsed from its note; null for team-level news. */
+  subject: string | null
+}
 
 /** KalshiService.Logged */
 export type KalshiLogged = { news: KalshiNews; props: KalshiProp[]; marketsStored: number }
@@ -5424,6 +5433,8 @@ export type KalshiReport = {
   marketsSkippedByCap: number
   summary: KalshiSummary
   rows: KalshiMarketRow[]
+  /** Kalshi's clock when the server built this report (an ISO instant), so an open-window report says how old it is. */
+  builtAt: string
 }
 
 const kalshiHeaders = (token: string, body = false): HeadersInit =>
@@ -5472,7 +5483,122 @@ export const deleteKalshiNews = async (token: string, id: number) => {
   await adminJson<unknown>(res)
 }
 
-export const getKalshiReport = (token: string, id: number, threshold: number, windowMinutes: number, allSeries: boolean) => {
+/** KalshiService.ReportStatus.progressBody: the 202 body while a report job is running. */
+export type KalshiReportProgress = {
+  status: 'running'
+  marketsDone: number
+  marketsTotal: number
+  startedAt: string
+}
+
+const REPORT_POLL_MS = 2000
+
+const abortableWait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(t)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+
+/**
+ * The server builds a report in the background: 202 + progress while it runs, 200 + the report when done, so no
+ * single request outlives the edge's timeout. This polls the same URL every 2 s. An aborted signal stops it
+ * (rejects with an AbortError).
+ */
+export const getKalshiReport = async (
+  token: string,
+  id: number,
+  threshold: number,
+  windowMinutes: number,
+  allSeries: boolean,
+  onProgress?: (p: KalshiReportProgress) => void,
+  signal?: AbortSignal,
+): Promise<KalshiReport> => {
   const q = new URLSearchParams({ threshold: String(threshold), windowMinutes: String(windowMinutes), allSeries: String(allSeries) })
-  return apiFetch(`/api/admin/kalshi/news/${id}/report?${q}`, { headers: kalshiHeaders(token) }).then(adminJson<KalshiReport>)
+  for (;;) {
+    const res = await apiFetch(`/api/admin/kalshi/news/${id}/report?${q}`, { headers: kalshiHeaders(token), signal })
+    if (res.status !== 202) return adminJson<KalshiReport>(res)
+    onProgress?.(await res.json())
+    await abortableWait(REPORT_POLL_MS, signal)
+  }
+}
+
+/** KalshiService.ContextGame (C3). `tip` is the scheduled tip-off, an ISO instant. */
+export type KalshiContextGame = { eventSuffix: string; away: string; home: string; tip: string; state: 'pre' | 'in' | 'post' }
+
+/** One entry of ESPN's CURRENT injury list (not the list as of the news). */
+export type KalshiContextInjury = { player: string; team: string | null; status: string; comment: string | null; date: string | null }
+
+/** One ESPN NBA news item. */
+export type KalshiContextHeadline = { headline: string; description: string | null; published: string | null; link: string | null }
+
+/** GET /api/admin/kalshi/context: each source fails on its own (its list null, its error set); the call itself still 200s. */
+export type KalshiContext = {
+  date: string
+  games: KalshiContextGame[] | null
+  injuries: KalshiContextInjury[] | null
+  headlines: KalshiContextHeadline[] | null
+  errors: { games: string | null; injuries: string | null; headlines: string | null }
+}
+
+/** `date` is the night's Eastern date (YYYY-MM-DD); omitted means tonight by Kalshi's clock. */
+export const getKalshiContext = (token: string, date?: string, signal?: AbortSignal) =>
+  apiFetch(`/api/admin/kalshi/context${date ? `?date=${encodeURIComponent(date)}` : ''}`, { headers: kalshiHeaders(token), signal }).then(
+    adminJson<KalshiContext>,
+  )
+
+/** KalshiService.PricePoint (C5). t = seconds from the news; minute resolution: candle END, covering (t-60, t]; low/high are null at seconds resolution. */
+export type KalshiPricePoint = {
+  t: number
+  bid: number | null
+  ask: number | null
+  bidLow: number | null
+  bidHigh: number | null
+  askLow: number | null
+  askHigh: number | null
+}
+
+/** KalshiService.TradePoint */
+/** `yesPrice` is null when Kalshi sent a trade with no price; the chart leaves such a trade out. */
+export type KalshiTradePoint = { t: number; yesPrice: number | null; count: number; takerSide: string; atOldPrice: boolean }
+
+/** KalshiService.PriceSeries */
+export type KalshiPriceSeries = {
+  ticker: string
+  series: string
+  label: string
+  resolution: 'seconds' | 'minute' | null
+  newsAt: string
+  fromT: number
+  toT: number
+  windowClosed: boolean
+  preBid: number | null
+  preAsk: number | null
+  delayLowSeconds: number | null
+  delayHighSeconds: number | null
+  movedInNewsMinute: boolean
+  pulled: boolean
+  points: KalshiPricePoint[]
+  trades: KalshiTradePoint[]
+  tradesTruncated: boolean
+}
+
+/** One market's bid/ask and trades around a news time. Synchronous (a few Kalshi calls); the same settings as the report. */
+export const getKalshiPrices = (
+  token: string,
+  id: number,
+  ticker: string,
+  threshold: number,
+  windowMinutes: number,
+  signal?: AbortSignal,
+) => {
+  const q = new URLSearchParams({ ticker, threshold: String(threshold), windowMinutes: String(windowMinutes) })
+  return apiFetch(`/api/admin/kalshi/news/${id}/prices?${q}`, { headers: kalshiHeaders(token), signal }).then(adminJson<KalshiPriceSeries>)
 }

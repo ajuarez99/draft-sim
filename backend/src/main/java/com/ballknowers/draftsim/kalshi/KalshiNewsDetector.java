@@ -142,9 +142,8 @@ public class KalshiNewsDetector {
 
         for (BurstDetector.Burst b : bursts) {
             String label = espnLabel(b.player(), now);
-            String note = "Auto: " + b.moved() + " of " + b.markets() + " " + b.player() + " props repriced"
-                    + (label == null ? "" : ". ESPN: " + label);
-            service.logNews(b.team(), null, note, b.firstMoveAt(), 0, "auto");
+            String note = note(b, label);
+            service.logNews(b.team(), b.player(), note, b.firstMoveAt(), 0, "auto");
             log.info("Kalshi news detector: {}", note);
         }
         synchronized (this) {
@@ -158,6 +157,14 @@ public class KalshiNewsDetector {
                 lastDetectionAt = ts;
             }
         }
+    }
+
+    /** {@code Auto: Trey Lyles props down: 8 of 18 repriced (5 down, 0 up, 0 widened, 1 flat, 2 pulled). ESPN: Questionable (ankle)}. */
+    static String note(BurstDetector.Burst b, String espnLabel) {
+        return "Auto: " + b.player() + " props " + b.direction() + ": " + b.moved() + " of " + b.markets()
+                + " repriced (" + b.down() + " down, " + b.up() + " up, " + b.widened() + " widened, " + b.flat()
+                + " flat, " + b.pulled() + " pulled)"
+                + (espnLabel == null ? "" : ". ESPN: " + espnLabel);
     }
 
     private String espnLabel(String player, Instant now) {

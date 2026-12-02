@@ -20,6 +20,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.ArrayList;
 
 /**
  * ESPN's public (unofficial, unauthenticated) NBA JSON: the scoreboard for tip-off state, so the news detector only
@@ -34,6 +36,9 @@ public class EspnNbaClient {
     private static final DateTimeFormatter KALSHI_DATE = DateTimeFormatter.ofPattern("yyMMMdd", Locale.ENGLISH);
     private static final DateTimeFormatter ESPN_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final Duration CACHE = Duration.ofSeconds(60);
+    private static final Duration HEADLINES_CACHE = Duration.ofSeconds(120);
+    /** A past night's scoreboard no longer changes, so it is kept long. ARBITRARY: hand-set. */
+    private static final Duration PAST_SCOREBOARD_CACHE = Duration.ofHours(6);
 
     /**
      * ESPN abbreviation -> Kalshi code, only where they differ. NO/SA/WSH were confirmed against both feeds on
@@ -49,6 +54,8 @@ public class EspnNbaClient {
 
     private volatile Cached<Map<String, Game>> games;
     private volatile Cached<Map<String, Injury>> injuries;
+    private volatile Cached<List<Headline>> headlines;
+    private final Map<LocalDate, Cached<Map<String, Game>>> scoreboards = new ConcurrentHashMap<>();
 
     private record Cached<T>(Instant at, T value) {}
 
@@ -59,7 +66,11 @@ public class EspnNbaClient {
         }
     }
 
-    public record Injury(String player, String status, String comment, Instant date) {}
+    /** {@code team}: Kalshi's code for the player's team, or null when ESPN's record has no team. */
+    public record Injury(String player, String team, String status, String comment, Instant date) {}
+
+    /** One ESPN NBA news item. {@code description}, {@code published} and {@code link} can be null. */
+    public record Headline(String headline, String description, Instant published, String link) {}
 
     public EspnNbaClient(@Value("${draftsim.kalshi.espn-base-url:https://site.api.espn.com/apis/site/v2/sports/basketball/nba}") String base,
                          ObjectMapper mapper) {
@@ -82,6 +93,32 @@ public class EspnNbaClient {
         }
         games = new Cached<>(now, Map.copyOf(out));
         return games.value();
+    }
+
+    /**
+     * One date's games (a US Eastern calendar date), cached 60 s for today and tomorrow, 6 h for past dates. Used by
+     * the page's night timeline: it asks for a past night as readily as tonight.
+     */
+    public Map<String, Game> scoreboard(LocalDate date, Instant now) throws IOException {
+        // Tonight by the night rule (a night runs until 6 AM Eastern), not by calendar date: at 12:30 AM the night
+        // still in progress must keep the short cache.
+        LocalDate today = now.minusSeconds(KalshiContext.NIGHT_BOUNDARY_HOURS * 3600).atZone(ET).toLocalDate();
+        Duration ttl = date.isBefore(today) ? PAST_SCOREBOARD_CACHE : CACHE;
+        Cached<Map<String, Game>> c = scoreboards.get(date);
+        if (c != null && c.at().plus(ttl).isAfter(now)) return c.value();
+        Map<String, Game> out = Map.copyOf(parseScoreboard(get("/scoreboard?dates=" + date.format(ESPN_DATE))));
+        if (scoreboards.size() > 60) scoreboards.clear();
+        scoreboards.put(date, new Cached<>(now, out));
+        return out;
+    }
+
+    /** ESPN's NBA news feed, newest first, cached 120 s. */
+    public List<Headline> headlines(Instant now) throws IOException {
+        Cached<List<Headline>> c = headlines;
+        if (c != null && c.at().plus(HEADLINES_CACHE).isAfter(now)) return c.value();
+        List<Headline> out = parseHeadlines(get("/news?limit=50"));
+        headlines = new Cached<>(now, out);
+        return out;
     }
 
     /** Every listed injury, keyed by {@link #normName}. */
@@ -120,11 +157,29 @@ public class EspnNbaClient {
             for (JsonNode i : team.path("injuries")) {
                 String name = i.path("athlete").path("displayName").asText("");
                 if (name.isEmpty()) continue;
-                out.put(normName(name), new Injury(name, i.path("status").asText(""),
+                String abbr = i.path("athlete").path("team").path("abbreviation").asText("");
+                out.put(normName(name), new Injury(name, abbr.isEmpty() ? null : kalshiCode(abbr), i.path("status").asText(""),
                         i.path("shortComment").asText(""), parseEspnInstant(i.path("date").asText(""))));
             }
         }
         return out;
+    }
+
+    /**
+     * Checked live 2026-12-02: {@code {"articles":[{"headline","description","published":"2026-12-02T15:34:12Z",
+     * "links":{"web":{"href"}}}]}}. Items without a headline are dropped; the other three fields may be absent.
+     */
+    static List<Headline> parseHeadlines(JsonNode body) {
+        List<Headline> out = new ArrayList<>();
+        for (JsonNode a : body.path("articles")) {
+            String headline = a.path("headline").asText("").trim();
+            if (headline.isEmpty()) continue;
+            String description = a.path("description").asText("").trim();
+            String link = a.path("links").path("web").path("href").asText("").trim();
+            out.add(new Headline(headline, description.isEmpty() ? null : description,
+                    parseEspnInstant(a.path("published").asText("")), link.isEmpty() ? null : link));
+        }
+        return List.copyOf(out);
     }
 
     static String kalshiCode(String espn) {

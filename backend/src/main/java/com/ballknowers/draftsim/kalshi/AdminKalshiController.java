@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
@@ -38,10 +39,12 @@ public class AdminKalshiController {
     private final KalshiRepository repo;
     private final KalshiClient client;
     private final KalshiNewsDetector detector;
+    private final KalshiContext context;
 
     public AdminKalshiController(KalshiService service, KalshiPoller poller, KalshiRepository repo, KalshiClient client,
-                                 KalshiNewsDetector detector) {
+                                 KalshiNewsDetector detector, KalshiContext context) {
         this.detector = detector;
+        this.context = context;
         this.service = service;
         this.poller = poller;
         this.repo = repo;
@@ -145,9 +148,46 @@ public class AdminKalshiController {
         if (windowMinutes < 1 || windowMinutes > MAX_WINDOW_MINUTES) {
             return bad("bad_window", "windowMinutes must be 1-" + MAX_WINDOW_MINUTES);
         }
-        return service.report(id, threshold, windowMinutes, allSeries)
-                .<ResponseEntity<?>>map(ResponseEntity::ok)
+        // 200 + Report when finished; 202 + progress while a background job builds it (the client polls this URL).
+        return service.reportOrJob(id, threshold, windowMinutes, allSeries)
+                .<ResponseEntity<?>>map(s -> s.report() != null ? ResponseEntity.ok(s.report())
+                        : ResponseEntity.status(HttpStatus.ACCEPTED).body(s.progressBody()))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(body("code", "not_found", "message", "no such news")));
+    }
+
+    /** One market's bid/ask around the news, for the chart under a moved row. */
+    @GetMapping("/news/{id}/prices")
+    public ResponseEntity<?> prices(@PathVariable long id, @RequestParam String ticker,
+                                    @RequestParam(defaultValue = "0.03") BigDecimal threshold,
+                                    @RequestParam(defaultValue = "30") int windowMinutes) {
+        if (threshold.compareTo(MIN_THRESHOLD) < 0 || threshold.compareTo(MAX_THRESHOLD) > 0) {
+            return bad("bad_threshold", "threshold must be between 0.01 and 0.50 dollars");
+        }
+        if (windowMinutes < 1 || windowMinutes > MAX_WINDOW_MINUTES) {
+            return bad("bad_window", "windowMinutes must be 1-" + MAX_WINDOW_MINUTES);
+        }
+        String t = ticker == null ? "" : ticker.trim();
+        if (t.isEmpty() || t.length() > 100) return bad("bad_ticker", "ticker is required");
+        return service.priceSeries(id, t, threshold, windowMinutes)
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(body("code", "not_found", "message", "no such news, or that ticker is not one of its markets")));
+    }
+
+    /** ESPN's games, injuries and headlines for one night (Eastern date; default tonight by Kalshi's clock). */
+    @GetMapping("/context")
+    public ResponseEntity<?> context(@RequestParam(required = false) String date) {
+        LocalDate d;
+        if (date == null || date.isBlank()) {
+            d = context.tonight();
+        } else {
+            try {
+                d = LocalDate.parse(date.trim());
+            } catch (DateTimeParseException e) {
+                return bad("bad_date", "date must be YYYY-MM-DD");
+            }
+        }
+        return ResponseEntity.ok(context.context(d));
     }
 
     @ExceptionHandler(KalshiClient.KalshiException.class)

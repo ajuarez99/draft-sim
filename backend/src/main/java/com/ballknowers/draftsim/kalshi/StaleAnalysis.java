@@ -136,10 +136,8 @@ public final class StaleAnalysis {
                 ? postBid.add(postAsk).divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_UP) : null;
         for (KalshiClient.Trade t : trades) {
             total = total.add(t.count());
-            if (t.yesPrice() == null) continue;
-            boolean yesStale = "yes".equals(t.takerSide()) && near(t.yesPrice(), preAsk);
-            boolean noStale = "no".equals(t.takerSide()) && near(t.yesPrice(), preBid);
-            if (!yesStale && !noStale) continue;
+            if (!isStaleFill(t, preBid, preAsk)) continue;
+            boolean yesStale = "yes".equals(t.takerSide());
             staleTrades++;
             stale = stale.add(t.count());
             BigDecimal paid = yesStale ? t.yesPrice() : BigDecimal.ONE.subtract(t.yesPrice());
@@ -153,6 +151,13 @@ public final class StaleAnalysis {
         }
         return new Fills(total, trades.size(), stale, staleTrades, scale(cost), mid == null ? null : scale(edge),
                 scale(fee));
+    }
+
+    /** One trade at the pre-news quote: the single definition the report's totals and the price chart's dots share. */
+    static boolean isStaleFill(KalshiClient.Trade t, BigDecimal preBid, BigDecimal preAsk) {
+        if (t.yesPrice() == null) return false;
+        return ("yes".equals(t.takerSide()) && near(t.yesPrice(), preAsk))
+                || ("no".equals(t.takerSide()) && near(t.yesPrice(), preBid));
     }
 
     private static boolean near(BigDecimal price, BigDecimal quote) {

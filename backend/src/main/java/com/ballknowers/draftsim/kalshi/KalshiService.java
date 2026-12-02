@@ -1,8 +1,12 @@
 package com.ballknowers.draftsim.kalshi;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import jakarta.annotation.PreDestroy;
+
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -14,9 +18,12 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
 
 /** Logging news and building the stale-quote report for it (claude/kalshi-stale-watch.md). */
 @Service
@@ -34,14 +41,38 @@ public class KalshiService {
     /** How recent the last poll must be to count as covering a window that is still open. ARBITRARY: hand-set. */
     static final long OPEN_WINDOW_POLL_SLACK_SECONDS = 60;
     private static final int MAX_CACHED_REPORTS = 200;
+    private static final int MAX_JOBS = 200;
+    /**
+     * How long a finished report that can't be cached (window open, or a row had a problem) is served to EVERY poller
+     * after it finishes, so two tabs polling one key get the same report instead of the second starting a rebuild. After
+     * it the job is dropped and the next request builds fresh. ARBITRARY: hand-set to a few poll intervals and then some.
+     */
+    static final Duration FINISHED_JOB_GRACE = Duration.ofSeconds(60);
+    /**
+     * A failed job is shown to every poller that is already asking, then dropped. Much shorter than the success grace
+     * so a "Try again" click, which comes after someone read the error, starts a new job instead of replaying it.
+     * ARBITRARY: a few 2 s poll intervals.
+     */
+    static final Duration FAILED_JOB_GRACE = Duration.ofSeconds(5);
 
     private final KalshiClient client;
     private final KalshiRepository repo;
     private final Map<String, Report> reportCache = new ConcurrentHashMap<>();
+    private final Map<String, PriceSeries> seriesCache = new ConcurrentHashMap<>();
+    private final Map<String, Job> jobs = new ConcurrentHashMap<>();
+    private final ExecutorService jobExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    /** The machine clock, only for job bookkeeping (grace timers); a test can move it. Report times use Kalshi's clock. */
+    private final Supplier<Instant> wall;
 
+    @Autowired
     public KalshiService(KalshiClient client, KalshiRepository repo) {
+        this(client, repo, Instant::now);
+    }
+
+    KalshiService(KalshiClient client, KalshiRepository repo, Supplier<Instant> wall) {
         this.client = client;
         this.repo = repo;
+        this.wall = wall;
     }
 
     // ---- games & current props --------------------------------------------------------------
@@ -108,8 +139,14 @@ public class KalshiService {
         return repo.listNews(500);
     }
 
-    public boolean deleteNews(long id) {
+    public synchronized boolean deleteNews(long id) {
         reportCache.keySet().removeIf(k -> k.startsWith(id + "|"));
+        seriesCache.keySet().removeIf(k -> k.startsWith(id + "|"));
+        jobs.values().removeIf(j -> {
+            if (!j.key.startsWith(id + "|")) return false;
+            if (j.future != null) j.future.cancel(true);
+            return true;
+        });
         return repo.deleteNews(id);
     }
 
@@ -124,18 +161,112 @@ public class KalshiService {
     public record Summary(int marketsChecked, int marketsWithQuote, int marketsMoved, Long medianDelayHighSeconds,
                           BigDecimal staleContracts, BigDecimal edgeEstimate, BigDecimal feeEstimate) {}
 
-    /** {@code marketsFromNow}: nothing was saved when the news was logged, so these are the markets open now (CR-11). */
+    /**
+     * {@code marketsFromNow}: nothing was saved when the news was logged, so these are the markets open now (CR-11).
+     * {@code builtAt}: Kalshi's clock when the report was built, so a report for a still-open window says how old it is.
+     */
     public record Report(KalshiRepository.News news, BigDecimal threshold, int windowMinutes, boolean allSeries,
                          boolean windowClosed, int marketsStored, boolean marketsFromNow, int marketsSkippedByCap,
-                         Summary summary, List<MarketRow> rows) {}
+                         Summary summary, List<MarketRow> rows, Instant builtAt) {}
 
-    public Optional<Report> report(long newsId, BigDecimal threshold, int windowMinutes, boolean allSeries) {
+    /** A report job: built off the request thread so one HTTP request never waits out a 40-70 s report. */
+    static final class Job {
+        final String key;
+        final Instant startedAt = Instant.now();
+        final AtomicInteger marketsDone = new AtomicInteger();
+        volatile int marketsTotal;
+        volatile Report report;
+        volatile RuntimeException error;
+        volatile Instant finishedAt;
+        volatile Future<?> future;
+
+        Job(String key) {
+            this.key = key;
+        }
+
+        boolean finished() {
+            return finishedAt != null;
+        }
+    }
+
+    /** Exactly one of {@code report} (done) or {@code job} (still running) is set. */
+    public record ReportStatus(Report report, Job job) {
+        public Map<String, Object> progressBody() {
+            return body("status", "running", "marketsDone", job.marketsDone.get(), "marketsTotal", job.marketsTotal,
+                    "startedAt", job.startedAt);
+        }
+    }
+
+    /**
+     * The report if it is already known, else the running job for this key (started here if none): a second request
+     * for the same key joins the running job and never starts another. A finished job is handed to every poller (its
+     * error rethrown, or its report returned) for a short grace after it finishes, then dropped, so a request after
+     * that starts fresh.
+     */
+    public synchronized Optional<ReportStatus> reportOrJob(long newsId, BigDecimal threshold, int windowMinutes,
+                                                          boolean allSeries) {
+        if (repo.findNews(newsId).isEmpty()) return Optional.empty();
+        String key = reportKey(newsId, threshold, windowMinutes, allSeries);
+        Report cached = reportCache.get(key);
+        if (cached != null) return Optional.of(new ReportStatus(cached, null));
+        evictJobs();
+        Job job = jobs.get(key);
+        if (job != null && job.finished()) {
+            // Not removed here: every poller gets it until evictJobs drops it once the grace is over, so a second tab
+            // does not rebuild what the first just received. Past the grace a new request builds from fresh data.
+            if (job.error != null) throw job.error;
+            return Optional.of(new ReportStatus(job.report, null));
+        }
+        if (job == null) {
+            job = new Job(key);
+            jobs.put(key, job);
+            Job started = job;
+            job.future = jobExecutor.submit(() -> runJob(started, newsId, threshold, windowMinutes, allSeries));
+        }
+        return Optional.of(new ReportStatus(null, job));
+    }
+
+    private void runJob(Job job, long newsId, BigDecimal threshold, int windowMinutes, boolean allSeries) {
+        try {
+            Optional<Report> r = report(newsId, threshold, windowMinutes, allSeries, job);
+            job.report = r.orElse(null);
+            if (r.isEmpty()) job.error = new IllegalStateException("news was deleted while its report was running");
+        } catch (RuntimeException e) {
+            job.error = e;
+        } catch (Throwable t) {
+            job.error = new IllegalStateException(t);
+        } finally {
+            job.finishedAt = wall.get();
+            // A cacheable report is in reportCache already; only the ones that can't be cached need the job to be found.
+            if (job.error == null && job.report != null && reportCache.containsKey(job.key)) jobs.remove(job.key, job);
+        }
+    }
+
+    /** Drops finished jobs past their grace (a failed one has a shorter grace), and every finished one when the map is at its cap. */
+    private void evictJobs() {
+        Instant now = wall.get();
+        jobs.values().removeIf(j -> j.finished()
+                && j.finishedAt.plus(j.error == null ? FINISHED_JOB_GRACE : FAILED_JOB_GRACE).isBefore(now));
+        if (jobs.size() >= MAX_JOBS) {
+            jobs.values().removeIf(Job::finished);
+        }
+    }
+
+    static String reportKey(long newsId, BigDecimal threshold, int windowMinutes, boolean allSeries) {
+        return newsId + "|" + threshold.stripTrailingZeros().toPlainString() + "|" + windowMinutes + "|" + allSeries;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        jobExecutor.shutdownNow();
+    }
+
+    /** Builds one report on the calling thread. {@code job} (nullable) receives progress. */
+    Optional<Report> report(long newsId, BigDecimal threshold, int windowMinutes, boolean allSeries, Job job) {
         Optional<KalshiRepository.News> found = repo.findNews(newsId);
         if (found.isEmpty()) return Optional.empty();
         KalshiRepository.News news = found.get();
-        String key = newsId + "|" + threshold.stripTrailingZeros().toPlainString() + "|" + windowMinutes + "|" + allSeries;
-        Report cached = reportCache.get(key);
-        if (cached != null) return Optional.of(cached);
+        String key = reportKey(newsId, threshold, windowMinutes, allSeries);
 
         Instant newsAt = news.ts();
         Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
@@ -149,9 +280,11 @@ public class KalshiService {
                     .map(m -> new KalshiRepository.NewsMarket(m.ticker(), m.series(), m.label())).toList();
         }
         // Without a player filter the default is points only: a team has ~100 prop markets across seven series.
-        boolean playerGiven = news.player() != null && !news.player().isBlank();
+        // The subject, not the raw player: an auto event is logged for its team but is about one player (its note says so).
+        String effectivePlayer = news.subject();
+        boolean playerGiven = effectivePlayer != null && !effectivePlayer.isBlank();
         List<KalshiRepository.NewsMarket> scoped = stored.stream()
-                .filter(m -> labelMatches(m.label(), news.player()))
+                .filter(m -> labelMatches(m.label(), effectivePlayer))
                 .filter(m -> allSeries || playerGiven || "KXNBAPTS".equals(m.series()))
                 // Points first, then the other series in their usual order, so the cap drops the least-traded (CR-08).
                 .sorted(Comparator.comparingInt((KalshiRepository.NewsMarket m) -> seriesRank(m.series()))
@@ -160,6 +293,7 @@ public class KalshiService {
         int skipped = Math.max(0, scoped.size() - MAX_REPORT_MARKETS);
         List<KalshiRepository.NewsMarket> markets = scoped.subList(0, Math.min(scoped.size(), MAX_REPORT_MARKETS));
 
+        if (job != null) job.marketsTotal = markets.size();
         List<MarketRow> rows = new ArrayList<>();
         Semaphore gate = new Semaphore(REPORT_CONCURRENCY);
         try (var exec = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -168,7 +302,9 @@ public class KalshiService {
                 futures.add(exec.submit(() -> {
                     gate.acquire();
                     try {
-                        return analyse(m, newsAt, threshold, windowMinutes);
+                        MarketRow row = analyse(m, newsAt, threshold, windowMinutes);
+                        if (job != null) job.marketsDone.incrementAndGet();
+                        return row;
                     } finally {
                         gate.release();
                     }
@@ -190,7 +326,7 @@ public class KalshiService {
         rows.sort(Comparator.comparing((MarketRow r) -> r.delayHighSeconds() == null ? Long.MAX_VALUE : r.delayHighSeconds())
                 .thenComparing(MarketRow::label));
         Report report = new Report(news, threshold, windowMinutes, allSeries, closed, stored.size(), fromNow, skipped,
-                summarize(rows), rows);
+                summarize(rows), rows, client.now());
         // Only a finished window with every row answered is final: an open window would freeze a half-built answer,
         // and a row that failed (a 429, a timeout) would stay failed until restart (CR-05).
         if (closed && rows.stream().allMatch(r -> r.problem() == null)) {
@@ -200,30 +336,40 @@ public class KalshiService {
         return Optional.of(report);
     }
 
+    /** The move plus the raw quotes it was read from, so the price chart draws what the report counted. */
+    private record MoveSource(StaleAnalysis.Move move, List<KalshiRepository.Quote> quotes, List<KalshiClient.Candle> candles) {}
+
+    /**
+     * Seconds-resolution quotes only when one poller run covered the whole span: started (and so wrote its baseline)
+     * before the news, and was still polling at the end. A gap would turn a restart's baseline into a fake "exact"
+     * move, or a missing stretch into a false "no move" (CR-04). While the window is still open "now" is always a few
+     * seconds past the last poll, so a poll in the last minute counts as still covering it. Otherwise 1-minute candles.
+     * {@code move} is null when there is no quote to compare against.
+     */
+    private MoveSource moveSource(String series, String ticker, Instant newsAt, BigDecimal threshold, int windowMinutes) {
+        long newsTs = newsAt.getEpochSecond();
+        Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
+        Instant now = client.now();
+        Instant coveredTo = windowEnd.isBefore(now) ? windowEnd : now.minusSeconds(OPEN_WINDOW_POLL_SLACK_SECONDS);
+        if (repo.pollerCovered(newsAt, coveredTo)) {
+            Optional<KalshiRepository.Quote> pre = repo.quoteAtOrBefore(ticker, newsAt);
+            if (pre.isPresent()) {
+                List<KalshiRepository.Quote> after = repo.quotesAfter(ticker, newsAt, windowEnd);
+                return new MoveSource(StaleAnalysis.fromQuotes(pre.get(), after, newsAt, threshold), after, null);
+            }
+        }
+        List<KalshiClient.Candle> candles = client.candles(series, ticker, newsTs - PRE_QUOTE_LOOKBACK_SECONDS,
+                windowEnd.getEpochSecond());
+        return new MoveSource(StaleAnalysis.fromCandles(candles, newsTs, threshold), null, candles);
+    }
+
     private MarketRow analyse(KalshiRepository.NewsMarket m, Instant newsAt, BigDecimal threshold, int windowMinutes) {
         long newsTs = newsAt.getEpochSecond();
         Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
         Instant now = client.now();
         Instant spanEnd = windowEnd.isBefore(now) ? windowEnd : now;
         try {
-            StaleAnalysis.Move move = null;
-            // Seconds-resolution quotes only when one poller run covered the whole span: started (and so wrote its
-            // baseline) before the news, and was still polling at the end. A gap would turn a restart's baseline into
-            // a fake "exact" move, or a missing stretch into a false "no move" (CR-04).
-            // While the window is still open "now" is always a few seconds past the last poll, so a poll in the last
-            // minute counts as still covering it.
-            Instant coveredTo = windowEnd.isBefore(now) ? windowEnd : now.minusSeconds(OPEN_WINDOW_POLL_SLACK_SECONDS);
-            if (repo.pollerCovered(newsAt, coveredTo)) {
-                Optional<KalshiRepository.Quote> pre = repo.quoteAtOrBefore(m.ticker(), newsAt);
-                if (pre.isPresent()) {
-                    move = StaleAnalysis.fromQuotes(pre.get(), repo.quotesAfter(m.ticker(), newsAt, windowEnd), newsAt,
-                            threshold);
-                }
-            }
-            if (move == null) {
-                move = StaleAnalysis.fromCandles(client.candles(m.series(), m.ticker(),
-                        newsTs - PRE_QUOTE_LOOKBACK_SECONDS, windowEnd.getEpochSecond()), newsTs, threshold);
-            }
+            StaleAnalysis.Move move = moveSource(m.series(), m.ticker(), newsAt, threshold, windowMinutes).move();
             if (move == null) {
                 return row(m, null, null, "no quote in the " + PRE_QUOTE_LOOKBACK_SECONDS / 3600 + " hours before the news");
             }
@@ -234,6 +380,139 @@ public class KalshiService {
         } catch (KalshiClient.KalshiException e) {
             return row(m, null, null, e.getMessage());
         }
+    }
+
+    // ---- price series (the chart under one moved market) ------------------------------------
+
+    /** Seconds of quotes shown before the news. ARBITRARY: hand-set. */
+    static final long CHART_LEAD_SECONDS = 600;
+    /** Most trades sent for one chart. ARBITRARY: hand-set. */
+    static final int MAX_CHART_TRADES = 300;
+
+    /** {@code t}: seconds from the news. Minute resolution: the candle END, covering (t-60, t]; low/high null at seconds resolution. */
+    public record PricePoint(long t, BigDecimal bid, BigDecimal ask, BigDecimal bidLow, BigDecimal bidHigh,
+                             BigDecimal askLow, BigDecimal askHigh) {}
+
+    public record TradePoint(long t, BigDecimal yesPrice, BigDecimal count, String takerSide, boolean atOldPrice) {}
+
+    public record PriceSeries(String ticker, String series, String label, String resolution, Instant newsAt,
+                              long fromT, long toT, boolean windowClosed, BigDecimal preBid, BigDecimal preAsk,
+                              Long delayLowSeconds, Long delayHighSeconds, boolean movedInNewsMinute, boolean pulled,
+                              List<PricePoint> points, List<TradePoint> trades, boolean tradesTruncated) {}
+
+    /**
+     * Bid/ask over time for one of the event's markets, read the same way the report reads it (poller quotes when one
+     * run covered the window, else 1-minute candles), so the line and the report's numbers agree. Empty when the news
+     * is unknown or the ticker is not one of its markets. A closed window with an answer is cached.
+     */
+    public Optional<PriceSeries> priceSeries(long newsId, String ticker, BigDecimal threshold, int windowMinutes) {
+        Optional<KalshiRepository.News> found = repo.findNews(newsId);
+        if (found.isEmpty()) return Optional.empty();
+        KalshiRepository.News news = found.get();
+        String key = newsId + "|" + ticker + "|" + threshold.stripTrailingZeros().toPlainString() + "|" + windowMinutes;
+        PriceSeries cached = seriesCache.get(key);
+        if (cached != null) return Optional.of(cached);
+
+        List<KalshiRepository.NewsMarket> stored = repo.newsMarkets(newsId);
+        if (stored.isEmpty()) {
+            stored = teamMarkets(news.team(), null).stream()
+                    .map(m -> new KalshiRepository.NewsMarket(m.ticker(), m.series(), m.label())).toList();
+        }
+        KalshiRepository.NewsMarket market = stored.stream().filter(m -> m.ticker().equals(ticker)).findFirst().orElse(null);
+        if (market == null) return Optional.empty();
+
+        Instant newsAt = news.ts();
+        long newsTs = newsAt.getEpochSecond();
+        Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
+        Instant now = client.now();
+        boolean closed = now.isAfter(windowEnd);
+        Instant spanEnd = closed ? windowEnd : now;
+        long toT = spanEnd.getEpochSecond() - newsTs;
+        long fromT = -CHART_LEAD_SECONDS;
+
+        MoveSource src = moveSource(market.series(), ticker, newsAt, threshold, windowMinutes);
+        StaleAnalysis.Move move = src.move();
+        PriceSeries out;
+        if (move == null) {
+            out = new PriceSeries(ticker, market.series(), market.label(), null, newsAt, fromT, toT, closed, null, null,
+                    null, null, false, false, List.of(), List.of(), false);
+        } else {
+            List<PricePoint> points = src.quotes() != null
+                    ? quotePoints(ticker, newsAt, src.quotes(), fromT, toT)
+                    : candlePoints(src.candles(), newsTs, fromT, toT);
+            long tradesTo = move.moved() ? move.moveTs() : spanEnd.getEpochSecond();
+            List<KalshiClient.Trade> all = new ArrayList<>(client.trades(ticker, newsTs, tradesTo));
+            // A trade with no price can't be placed on the chart (it would plot at 0 cents); drop it.
+            all.removeIf(t -> t.yesPrice() == null);
+            all.sort(Comparator.comparing(KalshiClient.Trade::ts));
+            boolean truncated = all.size() > MAX_CHART_TRADES;
+            List<TradePoint> trades = all.stream().limit(MAX_CHART_TRADES)
+                    .map(t -> new TradePoint(t.ts().getEpochSecond() - newsTs, t.yesPrice(), t.count(), t.takerSide(),
+                            StaleAnalysis.isStaleFill(t, move.preBid(), move.preAsk())))
+                    .toList();
+            out = new PriceSeries(ticker, market.series(), market.label(), move.resolution().name().toLowerCase(Locale.ROOT),
+                    newsAt, fromT, toT, closed, move.preBid(), move.preAsk(), move.delayLow(), move.delayHigh(),
+                    move.movedInNewsMinute(), move.pulled(), points, trades, truncated);
+        }
+        if (closed && move != null) {
+            if (seriesCache.size() >= MAX_CACHED_REPORTS) seriesCache.clear();
+            seriesCache.put(key, out);
+        }
+        return Optional.of(out);
+    }
+
+    /**
+     * The poller's stored quote changes in {@code [fromT, toT]}, preceded by the quote in effect at {@code fromT} (the
+     * last stored one at or before it) so a step-after line starts at the right level. Carried, not invented.
+     */
+    private List<PricePoint> quotePoints(String ticker, Instant newsAt, List<KalshiRepository.Quote> after, long fromT, long toT) {
+        long newsTs = newsAt.getEpochSecond();
+        Instant from = Instant.ofEpochSecond(newsTs + fromT);
+        List<KalshiRepository.Quote> all = new ArrayList<>();
+        repo.quoteAtOrBefore(ticker, from).ifPresent(all::add);
+        all.addAll(repo.quotesAfter(ticker, from, newsAt));
+        all.addAll(after);
+        List<PricePoint> out = new ArrayList<>();
+        for (int i = 0; i < all.size(); i++) {
+            KalshiRepository.Quote q = all.get(i);
+            long t = i == 0 && q.ts().getEpochSecond() - newsTs < fromT ? fromT : q.ts().getEpochSecond() - newsTs;
+            if (t > toT) break;
+            out.add(new PricePoint(t, q.yesBid(), q.yesAsk(), null, null, null, null));
+        }
+        return out;
+    }
+
+    /**
+     * 1-minute candles with end in {@code [fromT, toT]}. A candle that omits a side carries the last known close for it
+     * (Kalshi sends only minutes where something changed); a side present but at the no-quote placeholder is null (pulled).
+     * A leading point at {@code fromT} carries the last pre-window close, when there is one and no candle ends there.
+     */
+    private static List<PricePoint> candlePoints(List<KalshiClient.Candle> candles, long newsTs, long fromT, long toT) {
+        List<PricePoint> out = new ArrayList<>();
+        BigDecimal bid = null, ask = null;
+        for (KalshiClient.Candle c : candles) {
+            long t = c.endTs() - newsTs;
+            if (c.yesBid() != null) bid = c.yesBid().close();
+            if (c.yesAsk() != null) ask = c.yesAsk().close();
+            if (t < fromT) continue;
+            if (t > toT) break;
+            KalshiClient.Ohlc b = c.yesBid(), a = c.yesAsk();
+            out.add(new PricePoint(t, bid, ask, b == null ? null : b.low(), b == null ? null : b.high(),
+                    a == null ? null : a.low(), a == null ? null : a.high()));
+        }
+        PricePoint lead = leadPoint(candles, newsTs, fromT);
+        if (lead != null && (out.isEmpty() || out.get(0).t() > fromT)) out.add(0, lead);
+        return out;
+    }
+
+    private static PricePoint leadPoint(List<KalshiClient.Candle> candles, long newsTs, long fromT) {
+        BigDecimal bid = null, ask = null;
+        for (KalshiClient.Candle c : candles) {
+            if (c.endTs() - newsTs >= fromT) break;
+            if (c.yesBid() != null) bid = c.yesBid().close();
+            if (c.yesAsk() != null) ask = c.yesAsk().close();
+        }
+        return bid == null && ask == null ? null : new PricePoint(fromT, bid, ask, null, null, null, null);
     }
 
     static int seriesRank(String series) {

@@ -9,6 +9,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** SQL for the Kalshi stale-prop watcher (claude/kalshi-stale-watch.md). */
 @Repository
@@ -21,7 +23,28 @@ public class KalshiRepository {
     }
 
     /** {@code source}: manual (logged on the page) or auto (KalshiNewsDetector). */
-    public record News(long id, Instant ts, String team, String player, String note, String source) {}
+    public record News(long id, Instant ts, String team, String player, String note, String source, String subject) {
+        private static final Pattern OLD_AUTO = Pattern.compile("^Auto: \\d+ of \\d+ (.+?) props repriced");
+        private static final Pattern NEW_AUTO = Pattern.compile("^Auto: (.+?) props (?:down|up|widened|mixed): \\d+ of \\d+ repriced");
+
+        public News(long id, Instant ts, String team, String player, String note, String source) {
+            this(id, ts, team, player, note, source, subjectOf(player, source, note));
+        }
+
+        /**
+         * Who the news is about: the player when one was given; else, for an automatic event, the name in its note
+         * (older auto events were logged with no player); else null. Read-time only, nothing is stored.
+         */
+        static String subjectOf(String player, String source, String note) {
+            if (player != null && !player.isBlank()) return player.trim();
+            if (!"auto".equals(source) || note == null) return null;
+            for (Pattern p : new Pattern[] {NEW_AUTO, OLD_AUTO}) {
+                Matcher m = p.matcher(note);
+                if (m.find()) return m.group(1).trim();
+            }
+            return null;
+        }
+    }
 
     /** One stored quote change. Prices in dollars; any can be null. */
     public record Quote(Instant ts, BigDecimal yesBid, BigDecimal yesAsk) {}
