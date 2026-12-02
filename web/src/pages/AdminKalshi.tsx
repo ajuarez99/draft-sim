@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import PageHeader from '../components/PageHeader'
 import {
   deleteKalshiNews,
@@ -23,6 +23,9 @@ import { readToken, writeToken } from '../adminToken'
  * Kalshi stale-prop watcher (claude/kalshi-stale-watch.md). Unlisted like /admin/usage; the backend's admin token is
  * the gate. Read-only against Kalshi: it logs news times and measures how long NBA player props kept their pre-news
  * quote and how much traded at it. It never places an order.
+ *
+ * Layout: a status strip (the two watchers), then the logged news as the page proper (totals, one row per event, the
+ * report opening inside its row), then the caveats folded away.
  */
 
 const SERIES_NAME: Record<string, string> = {
@@ -35,6 +38,7 @@ const SERIES_NAME: Record<string, string> = {
   KXNBABLK: 'Blocks',
 }
 
+const ET = 'America/New_York'
 const cents = (v: number | null | undefined) => (v == null ? '–' : `${Math.round(v * 100)}¢`)
 const quote = (bid: number | null, ask: number | null) => `${cents(bid)} / ${cents(ask)}`
 const qty = (v: number | null | undefined) =>
@@ -50,8 +54,26 @@ function when(iso: string | null): string {
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
-    timeZone: 'America/New_York',
+    timeZone: ET,
   })
+}
+
+function clock(iso: string | null): string {
+  if (!iso) return '–'
+  return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: ET })
+}
+
+const dayKey = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: ET })
+
+/** A time of day when it is today (Eastern), the full date otherwise. */
+function short(iso: string | null): string {
+  if (!iso) return '–'
+  return dayKey(iso) === dayKey(new Date().toISOString()) ? clock(iso) : when(iso)
+}
+
+function dayLabel(iso: string): string {
+  if (dayKey(iso) === dayKey(new Date().toISOString())) return 'Tonight'
+  return new Date(iso).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: ET })
 }
 
 function delayText(r: KalshiMarketRow): string {
@@ -65,62 +87,80 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : 'Something went wrong.'
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+/** "5919" -> "about 99 min"; small offsets stay in seconds. */
+const offsetText = (secs: number) => {
+  const a = Math.abs(secs)
+  return a < 120 ? `${a} s` : `about ${Math.round(a / 60)} min`
+}
+
 // ---- Caveats ---------------------------------------------------------------------------------
 
 function Caveats({ status }: { status: KalshiStatus }) {
+  const off = status.kalshiClockOffsetSeconds
   return (
-    <details className="panel kx-caveats">
+    <details className="panel kx-caveats kx-more">
       <summary>How to read this</summary>
-      <ul className="us-notes">
+      <h3>Timing</h3>
+      <ul>
         <li>
-          Read-only. This page reads Kalshi&rsquo;s public market data. It never places, cancels or prices an order.
+          Without the poller, timing comes from Kalshi&rsquo;s 1-minute candles, so a delay is a range (&ldquo;100–160
+          s&rdquo;), not a point. If a move falls in the minute that contains the news time, it may have happened before the
+          news. Those rows are marked.
         </li>
         <li>
-          Without the poller, timing comes from Kalshi&rsquo;s 1-minute candles, so a delay is a range (&ldquo;100–160 s&rdquo;),
-          not a point. If a move falls in the minute that contains the news time, it may have happened before the news. Those
-          rows are marked.
+          With the poller running across the news time, timing comes from its own quotes and is exact to the poll interval set
+          at the time (now {status.poller.intervalSeconds} s).
         </li>
         <li>
-          With the poller running across the news time, timing comes from its own quotes and is exact to the poll interval
-          ({status.poller.intervalSeconds} s).
+          All times come from Kalshi&rsquo;s clock, not this computer&rsquo;s.
+          {off != null && Math.abs(off) >= 5
+            ? ` The server's own clock is ${offsetText(off)} ${off > 0 ? 'behind' : 'ahead of'} Kalshi's, so it is worth fixing, but the numbers here already allow for it.`
+            : ''}
         </li>
+        <li>Times are US Eastern.</li>
+        <li>News logged while a game is live measures game flow as much as the news: every prop reprices on scoring.</li>
+      </ul>
+      <h3>What counts</h3>
+      <ul>
         <li>
           &ldquo;Moved&rdquo; means bid or ask changed by at least the threshold. The {cents(status.defaultThreshold)} default
           came from the original script and is arbitrary.
         </li>
         <li>
-          A stale fill is a taker trade within {cents(status.staleTolerance)} of the pre-news quote, on the side the taker
-          hit: YES bought at the old ask, or YES sold at the old bid. Every other trade in the window is counted only in
-          &ldquo;traded&rdquo;.
-        </li>
-        <li>
-          Edge is an estimate before fees: how far the post-move midpoint ended up from each stale fill, in the taker&rsquo;s
-          favour. It can be negative. Fee is {status.takerFeeRate} × p × (1 − p) per contract, a figure from the handoff
-          that has not been checked against Kalshi&rsquo;s fee schedule.
-        </li>
-        <li>
           &ldquo;Pulled&rdquo; means the first change was a side of the old quote disappearing (its owner cancelled) rather than a
           new price. Kalshi shows an empty side as 0¢ bid or 100¢ ask; those are treated as no quote, never as a price.
         </li>
-        <li>Stale fills, edge and fee are counted only for markets that moved. A market that never moved had no stale quote.</li>
+        <li>Matching uses the player&rsquo;s team from the market ticker, not both teams in the game.</li>
+      </ul>
+      <h3>Fills and money</h3>
+      <ul>
+        <li>
+          A fill at the old price is a taker trade within {cents(status.staleTolerance)} of the pre-news quote, on the side the
+          taker hit: YES bought at the old ask, or YES sold at the old bid. Every other trade in the window is counted only in
+          &ldquo;traded&rdquo;.
+        </li>
+        <li>
+          Edge is an estimate before fees: how far the post-move midpoint ended up from each fill at the old price, in the
+          taker&rsquo;s favour. It can be negative. Fee is {status.takerFeeRate} × p × (1 − p) per contract, a figure from the
+          handoff that has not been checked against Kalshi&rsquo;s fee schedule.
+        </li>
+        <li>Fills, edge and fee are counted only for markets that moved. A market that never moved had no stale quote.</li>
         <li>
           Edge uses the midpoint right after the first move, so it understates a move that kept going. It needs both sides
-          quoted after the move, otherwise it shows &ldquo;–&rdquo;.
+          quoted after the move, otherwise it shows &ldquo;unknown&rdquo;.
         </li>
-        <li>Matching uses the player&rsquo;s team from the market ticker, not both teams in the game.</li>
-        <li>
-          All times come from Kalshi&rsquo;s clock, not this computer&rsquo;s.
-          {status.kalshiClockOffsetSeconds != null && Math.abs(status.kalshiClockOffsetSeconds) >= 5
-            ? ` The server's own clock is ${Math.abs(status.kalshiClockOffsetSeconds)} s ${status.kalshiClockOffsetSeconds > 0 ? 'behind' : 'ahead of'} Kalshi's, so it is worth fixing, but the numbers here already allow for it.`
-            : ''}
-        </li>
-        <li>Times are US Eastern.</li>
+      </ul>
+      <h3>Scope</h3>
+      <ul>
+        <li>Read-only. This page reads Kalshi&rsquo;s public market data. It never places, cancels or prices an order.</li>
       </ul>
     </details>
   )
 }
 
-// ---- Automatic detector ----------------------------------------------------------------------
+// ---- Status strip ----------------------------------------------------------------------------
 
 function Detector({ token, status, onChange }: { token: string; status: KalshiStatus; onChange: () => void }) {
   const d = status.detector
@@ -140,54 +180,56 @@ function Detector({ token, status, onChange }: { token: string; status: KalshiSt
     }
   }
 
+  const failed = d.lastError != null
+  const pill = failed ? 'Check failed' : d.running ? 'Watching' : 'Paused'
   return (
-    <section className="panel kx-poller" aria-label="Automatic news detector">
+    <div className={`kx-half${failed ? ' is-error' : ''}`} role="group" aria-labelledby="kx-det-h">
       <div className="panel-head">
-        <h2>Automatic news</h2>
-        <span className={`kx-pill${d.running ? ' kx-pill-on' : ''}`}>{d.running ? 'Watching' : 'Paused'}</span>
+        <h2 id="kx-det-h">Automatic news</h2>
+        <span className={`kx-pill kx-state${failed ? ' kx-pill-err' : d.running ? ' kx-pill-on' : ''}`}>{pill}</span>
       </div>
-      <p className="muted small">
-        Logs news by itself. Every {d.tickSeconds} s it reads every NBA prop on Kalshi for games that haven&rsquo;t tipped off
-        (ESPN&rsquo;s scoreboard decides). When at least {d.minMarkets} of one player&rsquo;s markets, and at least{' '}
-        {Math.round(d.minShare * 100)}% of them, move {Math.round(Number(d.threshold) * 100)}¢ or get pulled within{' '}
-        {d.windowSeconds} s, it logs that as news, timed at the first move. It adds ESPN&rsquo;s injury note when ESPN has
-        one. These thresholds are a starting guess, not tuned.
-      </p>
+      <ul className="kx-lines">
+        <li>
+          {d.preGameGames.length === 0
+            ? 'No games before tip-off right now, so nothing to watch.'
+            : `Watching ${d.preGameGames.join(', ')}`}
+        </li>
+        <li className="muted">
+          {qty(d.marketsWatched)} markets watched · last check {short(d.lastTickAt)}
+        </li>
+        <li className="muted">
+          {plural(d.detections, 'detection', 'detections')} since restart{d.lastDetectionAt ? `, last ${short(d.lastDetectionAt)}` : ''}
+        </li>
+        {failed && <li className="kx-warn">Last check failed: {d.lastError}</li>}
+        {d.unmatchedKalshiTeams.length > 0 && (
+          <li className="kx-warn">
+            Not watched because ESPN has no matching game (check the team-code mapping): {d.unmatchedKalshiTeams.join(', ')}
+          </li>
+        )}
+      </ul>
       <div className="kx-row">
         <button type="button" className="action-button" disabled={busy} onClick={toggle}>
           {d.running ? 'Pause' : 'Resume'}
         </button>
       </div>
-      <dl className="kx-facts">
-        <div>
-          <dt>Last check</dt>
-          <dd className="mono">{when(d.lastTickAt)}</dd>
-        </div>
-        <div>
-          <dt>Pre-game games watched</dt>
-          <dd>{d.preGameGames.length === 0 ? 'none right now' : d.preGameGames.join(', ')}</dd>
-        </div>
-        <div>
-          <dt>Markets watched</dt>
-          <dd className="mono">{qty(d.marketsWatched)}</dd>
-        </div>
-        <div>
-          <dt>Detections since restart</dt>
-          <dd className="mono">{`${d.detections}${d.lastDetectionAt ? `, last ${when(d.lastDetectionAt)}` : ''}`}</dd>
-        </div>
-      </dl>
-      {d.unmatchedKalshiTeams.length > 0 && (
-        <p className="muted small">
-          Not watched because ESPN has no matching game (check the team-code mapping): {d.unmatchedKalshiTeams.join(', ')}
-        </p>
-      )}
-      {d.lastError && <p className="kx-warn small">Last check failed: {d.lastError}</p>}
       {error && <div className="error">{error}</div>}
-    </section>
+      <details className="kx-more">
+        <summary>How it decides</summary>
+        <ul>
+          <li>Every {d.tickSeconds} s it reads every NBA prop on Kalshi for games ESPN says haven&rsquo;t tipped off.</li>
+          <li>
+            It logs news when at least {d.minMarkets} of one player&rsquo;s markets, and at least {Math.round(d.minShare * 100)}% of
+            them, move {Math.round(Number(d.threshold) * 100)}¢ or get pulled within {Number(d.windowSeconds)} s. The news is timed
+            at the first move.
+          </li>
+          <li>It waits {d.cooldownMinutes} min before logging the same player again.</li>
+          <li>It adds ESPN&rsquo;s injury note when ESPN has one.</li>
+          <li>These thresholds are a starting guess, not tuned.</li>
+        </ul>
+      </details>
+    </div>
   )
 }
-
-// ---- Poller ----------------------------------------------------------------------------------
 
 function Poller({ token, status, onChange }: { token: string; status: KalshiStatus; onChange: () => void }) {
   const p = status.poller
@@ -209,18 +251,45 @@ function Poller({ token, status, onChange }: { token: string; status: KalshiStat
     }
   }
 
+  const failed = p.lastError != null
+  const off = status.kalshiClockOffsetSeconds
+  const stored =
+    status.quotesStored > 0
+      ? `Stored: about ${qty(status.quotesStored)} from ${when(status.firstQuoteAt)} to ${when(status.lastQuoteAt)}`
+      : status.firstQuoteAt
+        ? `Stored: not counted yet, from ${when(status.firstQuoteAt)} to ${when(status.lastQuoteAt)}`
+        : 'Nothing stored yet'
   return (
-    <section className="panel kx-poller" aria-label="Live poller">
+    <div className={`kx-half${failed ? ' is-error' : ''}`} role="group" aria-labelledby="kx-poll-h">
       <div className="panel-head">
-        <h2>Live poller</h2>
-        <span className={`kx-pill${p.running ? ' kx-pill-on' : ''}`}>{p.running ? 'Running' : 'Off'}</span>
+        <h2 id="kx-poll-h">Live poller</h2>
+        <span className={`kx-pill kx-state${failed ? ' kx-pill-err' : p.running ? ' kx-pill-on' : ''}`}>
+          {failed ? 'Poll error' : p.running ? 'Running' : 'Off'}
+        </span>
       </div>
-      <p className="muted small">
-        Optional. Saves a quote each time a bid or ask price changes, so delays are exact to the interval. Turn it on before
-        a news window, not all day: on the night it was built, points markets alone changed about 9 times a second. It turns
-        itself off after the hours you set, on every deploy or restart, and deletes stored quotes older than{' '}
-        {status.retentionDays} days each time it starts.
-      </p>
+      <ul className="kx-lines">
+        {p.running ? (
+          <>
+            <li>Turns itself off at {when(p.stopsAt)}</li>
+            <li className="muted">
+              {plural(p.rowsWrittenSinceStart, 'price change', 'price changes')} written this run · last poll {short(p.lastPollAt)},{' '}
+              {qty(p.lastMarketCount)} markets
+            </li>
+          </>
+        ) : (
+          <>
+            <li>Optional. Records every price change so delays are exact, not a one-minute range.</li>
+            <li className="muted">{p.stoppedReason ? `Last stopped: ${p.stoppedReason}` : 'Not run since restart'}</li>
+          </>
+        )}
+        {failed && <li className="kx-warn">Last poll error: {p.lastError}</li>}
+        {off != null && Math.abs(off) >= 5 && (
+          <li className="kx-warn">
+            The server&rsquo;s clock is {offsetText(off)} {off > 0 ? 'behind' : 'ahead of'} Kalshi&rsquo;s. The numbers here already
+            allow for it, but it is worth fixing.
+          </li>
+        )}
+      </ul>
       <div className="kx-row">
         <label className="kx-field">
           Every
@@ -254,31 +323,20 @@ function Poller({ token, status, onChange }: { token: string; status: KalshiStat
           {p.running ? 'Stop' : 'Start'}
         </button>
       </div>
-      <dl className="kx-facts">
-        <div>
-          <dt>{p.running ? 'Turns itself off' : 'Last stopped'}</dt>
-          <dd className="mono">{p.running ? when(p.stopsAt) : (p.stoppedReason ?? '–')}</dd>
-        </div>
-        <div>
-          <dt>Last poll</dt>
-          <dd className="mono">{when(p.lastPollAt)}</dd>
-        </div>
-        <div>
-          <dt>Markets in last poll</dt>
-          <dd className="mono">{qty(p.lastMarketCount)}</dd>
-        </div>
-        <div>
-          <dt>Quote changes stored</dt>
-          <dd className="mono">{qty(status.quotesStored)}</dd>
-        </div>
-        <div>
-          <dt>Stored from</dt>
-          <dd className="mono">{status.firstQuoteAt ? `${when(status.firstQuoteAt)} to ${when(status.lastQuoteAt)}` : 'nothing yet'}</dd>
-        </div>
-      </dl>
-      {p.lastError && <p className="kx-warn small">Last poll error: {p.lastError}</p>}
       {error && <div className="error">{error}</div>}
-    </section>
+      <details className="kx-more">
+        <summary>When to use it</summary>
+        <ul>
+          <li>
+            Turn it on shortly before news, not all day: on the night it was built, points markets alone changed about 9 times a
+            second.
+          </li>
+          <li>It turns itself off after the hours you set, and on every deploy or restart.</li>
+          <li>Each start deletes stored changes older than {status.retentionDays} days.</li>
+          <li>{stored}</li>
+        </ul>
+      </details>
+    </div>
   )
 }
 
@@ -324,11 +382,8 @@ function LogNews({ token, onLogged }: { token: string; onLogged: () => void }) {
   }
 
   return (
-    <section className="panel kx-log" aria-label="Log news">
-      <div className="panel-head">
-        <h2>Log news</h2>
-        <span className="muted small">Saves the time and a snapshot of the team&rsquo;s open props</span>
-      </div>
+    <div className="kx-log" role="group" aria-label="Log news by hand">
+      <p className="muted small">Saves the time and a snapshot of the team&rsquo;s open props.</p>
       {gamesError && <p className="kx-warn small">Couldn&rsquo;t load tonight&rsquo;s games: {gamesError}</p>}
       {games && games.length === 0 && <p className="muted small">No games with open points props right now.</p>}
       {games && games.length > 0 && (
@@ -375,75 +430,250 @@ function LogNews({ token, onLogged }: { token: string; onLogged: () => void }) {
       {logged && (
         <div className="kx-logged">
           <p className="small">
-            Logged <strong>{logged.news.team}</strong> at {when(logged.news.ts)}. {logged.marketsStored} open{' '}
+            Logged <strong>{logged.news.team}</strong> at {clock(logged.news.ts)}. {logged.marketsStored} open{' '}
             {logged.marketsStored === 1 ? 'market' : 'markets'} saved for the report.
-            {logged.props.length > 0 ? ' What they show right now:' : ' Nothing matched the player filter.'}
+            {logged.props.length === 0 && ' Nothing matched the player filter.'}
           </p>
           {logged.props.length > 0 && (
-            <div className="kx-scroll">
-              <table className="us-table kx-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Market</th>
-                    <th scope="col">Stat</th>
-                    <th scope="col" className="us-num">Bid / ask</th>
-                    <th scope="col" className="us-num">Size at bid / ask</th>
-                    <th scope="col" className="us-num">Volume</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {logged.props.map((p) => (
-                    <tr key={p.ticker}>
-                      <th scope="row">{p.label}</th>
-                      <td className="muted kx-nowrap">{SERIES_NAME[p.series] ?? p.series}</td>
-                      <td className="us-num mono">{quote(p.yesBid, p.yesAsk)}</td>
-                      <td className="us-num mono">{`${qty(p.yesBidSize)} / ${qty(p.yesAskSize)}`}</td>
-                      <td className="us-num mono">{qty(p.volume)}</td>
+            <details>
+              <summary>What they quote right now ({logged.props.length})</summary>
+              <div className="kx-scroll">
+                <table className="us-table kx-table kx-wide">
+                  <thead>
+                    <tr>
+                      <th scope="col">Market</th>
+                      <th scope="col">Stat</th>
+                      <th scope="col" className="us-num">Bid / ask</th>
+                      <th scope="col" className="us-num">Size at bid / ask</th>
+                      <th scope="col" className="us-num">Volume</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {logged.props.map((p) => (
+                      <tr key={p.ticker}>
+                        <th scope="row">{p.label}</th>
+                        <td className="muted kx-nowrap">{SERIES_NAME[p.series] ?? p.series}</td>
+                        <td className="us-num mono">{quote(p.yesBid, p.yesAsk)}</td>
+                        <td className="us-num mono">{`${qty(p.yesBidSize)} / ${qty(p.yesAskSize)}`}</td>
+                        <td className="us-num mono">{qty(p.volume)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
           )}
         </div>
       )}
-    </section>
+    </div>
   )
 }
 
 // ---- Report ----------------------------------------------------------------------------------
 
+type Tile = { value: string; label: string; sub?: string; warn?: boolean }
+
+function Tiles({ tiles }: { tiles: Tile[] }) {
+  return (
+    <div className="kx-totals">
+      {tiles.map((t) => (
+        <div key={t.label}>
+          <div className={`us-big mono${t.warn ? ' us-big-warn' : ''}`}>{t.value}</div>
+          <div className="muted small">{t.label}</div>
+          {t.sub && <div className="muted small">{t.sub}</div>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Fills at the old price whose edge could not be measured: the backend sums edge over measurable rows but fee over all. */
+const asymmetric = (rows: KalshiMarketRow[]) => rows.filter((r) => (r.staleContracts ?? 0) > 0 && r.edgeEstimate == null).length
+
+function AsymmetryWarning({ n }: { n: number }) {
+  if (n === 0) return null
+  return (
+    <p className="kx-warn small">
+      {plural(n, 'market', 'markets')} had fills at the old price but no two-sided quote after the move, so their fees are in this
+      total and their edge isn&rsquo;t.
+    </p>
+  )
+}
+
+function groupBySeries(rows: KalshiMarketRow[]): [string, KalshiMarketRow[]][] {
+  const m = new Map<string, KalshiMarketRow[]>()
+  for (const r of rows) {
+    const list = m.get(r.series)
+    if (list) list.push(r)
+    else m.set(r.series, [r])
+  }
+  return [...m.entries()]
+}
+
+const seriesName = (s: string) => SERIES_NAME[s] ?? s
+
+function beforeSide(v: number | null, word: 'bid' | 'ask') {
+  return v == null ? `no ${word}` : cents(v)
+}
+function afterSide(post: number | null, pre: number | null, word: 'bid' | 'ask') {
+  if (post != null) return cents(post)
+  return pre != null ? 'pulled' : `no ${word}`
+}
+
+function SeriesHead({ series, count, cols }: { series: string; count: number; cols: number }) {
+  return (
+    <tr className="kx-series-row" role="row">
+      <th colSpan={cols} scope="colgroup" className="kx-series" role="columnheader">
+        {seriesName(series)} <span className="muted">{plural(count, 'market', 'markets')}</span>
+      </th>
+    </tr>
+  )
+}
+
+function MovedTable({ rows }: { rows: KalshiMarketRow[] }) {
+  return (
+    <div className="kx-scroll">
+      <table className="us-table kx-table kx-moved" role="table">
+        <thead>
+          <tr role="row">
+            <th scope="col" role="columnheader">Market</th>
+            <th scope="col" role="columnheader">Bid / ask</th>
+            <th scope="col" role="columnheader">Old quote held</th>
+            <th scope="col" role="columnheader">Filled at the old price</th>
+            <th scope="col" role="columnheader">Edge after fees</th>
+          </tr>
+        </thead>
+        {groupBySeries(rows).map(([series, list]) => (
+          <tbody key={series} role="rowgroup">
+            <SeriesHead series={series} count={list.length} cols={5} />
+            {list.map((r) => {
+              const edge = r.edgeEstimate
+              const fee = r.feeEstimate
+              const net = edge != null ? edge - (fee ?? 0) : null
+              const stale = r.staleContracts
+              return (
+                <tr key={r.ticker} role="row">
+                  <th scope="row" role="rowheader">
+                    {r.label}
+                    {(r.movedInNewsMinute || r.pulled) && (
+                      <div className="kx-badges">
+                        {r.movedInNewsMinute && (
+                          <span className="kx-pill kx-pill-warn" title="Moved in the minute that contains the news time.">
+                            May be before the news
+                          </span>
+                        )}
+                        {r.pulled && <span className="kx-pill">Quote pulled</span>}
+                      </div>
+                    )}
+                  </th>
+                  <td className="mono" data-label="Bid / ask" role="cell">
+                    <div>
+                      <span className="kx-sub kx-sub-inline">before</span> {beforeSide(r.preBid, 'bid')} / {beforeSide(r.preAsk, 'ask')}
+                    </div>
+                    <div>
+                      <span className="kx-sub kx-sub-inline">after</span> {afterSide(r.postBid, r.preBid, 'bid')} / {afterSide(r.postAsk, r.preAsk, 'ask')}
+                    </div>
+                  </td>
+                  <td className="mono" data-label="Old quote held" role="cell">
+                    {delayText(r)}
+                    <span className="kx-sub">{r.resolution === 'seconds' ? 'from the poller' : 'from 1-minute candles'}</span>
+                  </td>
+                  <td className="mono" data-label="Filled at the old price" role="cell">
+                    {r.tradedContracts == null || stale == null ? (
+                      '–'
+                    ) : stale > 0 ? (
+                      <>
+                        {qty(stale)} of {qty(r.tradedContracts)} contracts
+                        <span className="kx-sub">in {r.staleTrades} of {r.trades} trades</span>
+                      </>
+                    ) : (
+                      <>
+                        none of {qty(r.tradedContracts)} contracts
+                        <span className="kx-sub">{plural(r.trades, 'trade', 'trades')} in all</span>
+                      </>
+                    )}
+                  </td>
+                  <td className="mono" data-label="Edge after fees" role="cell">
+                    {stale === 0 ? (
+                      <span className="muted">no fills</span>
+                    ) : net != null ? (
+                      <>
+                        <span className={net < 0 ? 'kx-neg' : undefined}>{money(net)}</span>
+                        <span className="kx-sub">{`edge ${money(edge)}, fee ${money(fee)}`}</span>
+                      </>
+                    ) : fee != null ? (
+                      <>
+                        unknown
+                        <span className="kx-sub">{`fee ${money(fee)}; no two-sided quote after the move`}</span>
+                      </>
+                    ) : (
+                      '–'
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        ))}
+      </table>
+    </div>
+  )
+}
+
+function QuietTable({ rows }: { rows: KalshiMarketRow[] }) {
+  return (
+    <div className="kx-scroll">
+      <table className="us-table kx-table">
+        <thead>
+          <tr>
+            <th scope="col">Market</th>
+            <th scope="col">Bid / ask before</th>
+            <th scope="col">Traded</th>
+          </tr>
+        </thead>
+        {groupBySeries(rows).map(([series, list]) => (
+          <tbody key={series}>
+            <SeriesHead series={series} count={list.length} cols={3} />
+            {list.map((r) => (
+              <tr key={r.ticker}>
+                <th scope="row">{r.label}</th>
+                <td className="mono">{`${beforeSide(r.preBid, 'bid')} / ${beforeSide(r.preAsk, 'ask')}`}</td>
+                <td className="mono">{r.tradedContracts == null ? '–' : `${qty(r.tradedContracts)} contracts`}</td>
+              </tr>
+            ))}
+          </tbody>
+        ))}
+      </table>
+    </div>
+  )
+}
+
 function ReportView({ report }: { report: KalshiReport }) {
   const s = report.summary
   const net = s.edgeEstimate - s.feeEstimate
+  const thr = cents(report.threshold)
+  const moved = report.rows.filter((r) => !r.problem && r.delayHighSeconds != null)
+  const unread = report.rows.filter((r) => r.problem)
+  const quiet = report.rows.filter((r) => !r.problem && r.delayHighSeconds == null)
+  const noQuote = s.marketsChecked - s.marketsWithQuote
   return (
     <div className="kx-report">
-      <div className="kx-stats">
-        <div>
-          <div className="us-big mono">{`${s.marketsMoved} of ${s.marketsChecked}`}</div>
-          <div className="muted small">markets moved {cents(report.threshold)}+ within {report.windowMinutes} min</div>
-        </div>
-        <div>
-          <div className="us-big mono">{s.medianDelayHighSeconds == null ? '–' : `≤ ${s.medianDelayHighSeconds} s`}</div>
-          <div className="muted small">median delay (upper bound)</div>
-        </div>
-        <div>
-          <div className="us-big mono">{qty(s.staleContracts)}</div>
-          <div className="muted small">contracts filled at the stale quote</div>
-        </div>
-        <div>
-          <div className={`us-big mono${net < 0 ? ' us-big-warn' : ''}`}>{money(net)}</div>
-          <div className="muted small">{`edge ${money(s.edgeEstimate)} minus fees ${money(s.feeEstimate)} (estimate)`}</div>
-        </div>
-      </div>
-      {!report.windowClosed && (
-        <p className="kx-warn small">The window is still open, so these numbers can still change. Run it again later.</p>
-      )}
       {report.marketsFromNow && (
         <p className="kx-warn small">
           No markets were saved when this was logged, so these are the team&rsquo;s markets open now. They may be a different
           game.
         </p>
+      )}
+      {/* The row above already shows the four headline numbers; this line adds only what they leave out. */}
+      <p className="muted small kx-report-line">
+        {`${s.marketsMoved} of ${s.marketsWithQuote} quoted markets moved ${thr} or more within ${report.windowMinutes} min`}
+        {noQuote > 0 ? ` (${s.marketsChecked} checked, ${noQuote} had no quote before the news)` : ''}
+        {`. Edge ${money(s.edgeEstimate)} minus fees ${money(s.feeEstimate)} = `}
+        <span className={net < 0 ? 'kx-neg' : undefined}>{money(net)}</span>, an estimate.
+      </p>
+      <AsymmetryWarning n={asymmetric(report.rows)} />
+      {!report.windowClosed && (
+        <p className="kx-warn small">The window is still open, so these numbers can still change. Run it again later.</p>
       )}
       {report.marketsSkippedByCap > 0 && (
         <p className="kx-warn small">{report.marketsSkippedByCap} markets were left out to cap Kalshi calls. Add a player to narrow it.</p>
@@ -451,222 +681,161 @@ function ReportView({ report }: { report: KalshiReport }) {
       {report.rows.length === 0 ? (
         <p className="us-empty muted small">No markets matched. Kalshi lists a prop only while the player isn&rsquo;t Out or Doubtful.</p>
       ) : (
-        <div className="kx-scroll">
-          <table className="us-table kx-table">
-            <thead>
-              <tr>
-                <th scope="col">Market</th>
-                <th scope="col">Stat</th>
-                <th scope="col" className="us-num">Before (bid / ask)</th>
-                <th scope="col" className="us-num">After</th>
-                <th scope="col" className="us-num">Delay</th>
-                <th scope="col" className="us-num">Traded</th>
-                <th scope="col" className="us-num">Stale fills</th>
-                <th scope="col" className="us-num">Edge est.</th>
-                <th scope="col" className="us-num">Fee est.</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.rows.map((r) => (
-                <tr key={r.ticker} className={r.delayHighSeconds == null ? 'kx-dim' : undefined}>
-                  <th scope="row">
-                    {r.label}
-                    {r.problem && <div className="kx-warn small">{r.problem}</div>}
-                    {r.movedInNewsMinute && <div className="kx-warn small">moved in the news minute, possibly before the news</div>}
-                  </th>
-                  <td className="muted kx-nowrap">{SERIES_NAME[r.series] ?? r.series}</td>
-                  <td className="us-num mono">{quote(r.preBid, r.preAsk)}</td>
-                  <td className="us-num mono">{r.delayHighSeconds == null ? '–' : quote(r.postBid, r.postAsk)}</td>
-                  <td className="us-num mono">{r.problem ? '–' : delayText(r)}</td>
-                  <td className="us-num mono">{r.tradedContracts == null ? '–' : `${qty(r.tradedContracts)} (${r.trades})`}</td>
-                  <td className="us-num mono">{r.staleContracts == null ? '–' : `${qty(r.staleContracts)} (${r.staleTrades})`}</td>
-                  <td className="us-num mono">{money(r.edgeEstimate)}</td>
-                  <td className="us-num mono">{money(r.feeEstimate)}</td>
-                </tr>
+        <>
+          {moved.length > 0 ? <MovedTable rows={moved} /> : <p className="muted small">No market moved {thr} or more.</p>}
+          {unread.length > 0 && (
+            <>
+              <h4 className="kx-group">Couldn&rsquo;t read</h4>
+              {unread.map((r) => (
+                <p key={r.ticker} className="kx-unread">
+                  <strong>{r.label}</strong> <span className="muted">{seriesName(r.series)}</span>
+                  <span className="kx-warn small"> {r.problem}</span>
+                </p>
               ))}
-            </tbody>
-          </table>
-          <p className="muted small">Traded and stale fills are contracts, with the number of trades in brackets.</p>
-        </div>
+            </>
+          )}
+          {quiet.length > 0 && (
+            <details className="kx-dim-details">
+              <summary>
+                Didn&rsquo;t move by {thr} or more ({plural(quiet.length, 'market', 'markets')})
+              </summary>
+              <QuietTable rows={quiet} />
+            </details>
+          )}
+        </>
       )}
     </div>
   )
 }
 
+// ---- Logged news -----------------------------------------------------------------------------
+
 type Settings = { threshold: number; windowMinutes: number; allSeries: boolean }
+type Entry = { report: KalshiReport | null; error: string | null; loading: boolean }
 
-function NewsItem({ token, item, settings, onDeleted }: { token: string; item: KalshiNews; settings: Settings; onDeleted: () => void }) {
-  const [report, setReport] = useState<KalshiReport | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [open, setOpen] = useState(false)
+const isCurrent = (r: KalshiReport, s: Settings) =>
+  Math.round(r.threshold * 100) === Math.round(s.threshold * 100) && r.windowMinutes === s.windowMinutes && r.allSeries === s.allSeries
 
-  async function analyse() {
-    setOpen(true)
-    setLoading(true)
-    setError(null)
-    setReport(null)
-    try {
-      setReport(await getKalshiReport(token, item.id, settings.threshold, settings.windowMinutes, settings.allSeries))
-    } catch (e) {
-      setError(errorText(e))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function remove() {
-    if (!window.confirm(`Delete the ${item.team} news from ${when(item.ts)}? This can't be undone.`)) return
-    try {
-      await deleteKalshiNews(token, item.id)
-      onDeleted()
-    } catch (e) {
-      setError(errorText(e))
-    }
-  }
-
+function Chevron() {
   return (
-    <li className="kx-news">
-      <div className="kx-news-head">
-        <span className="kx-team">{item.team}</span>
-        <div className="kx-news-main">
-          <div>
-            {item.note || <span className="muted">No note</span>}
-            {item.player && <span className="kx-pill">{item.player}</span>}
-            {item.source === 'auto' && <span className="kx-pill kx-pill-auto">Auto</span>}
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function Mini({ value, label, neg }: { value: string; label: string; neg?: boolean }) {
+  return (
+    <div className="kx-mini">
+      <span className={`kx-mini-v mono${neg ? ' is-neg' : ''}`}>{value}</span>
+      <span className="kx-mini-l">{label}</span>
+    </div>
+  )
+}
+
+function EventRow({
+  item,
+  entry,
+  settings,
+  isNew,
+  open,
+  onToggle,
+  onAnalyze,
+  onDelete,
+}: {
+  item: KalshiNews
+  entry: Entry | undefined
+  settings: Settings
+  isNew: boolean
+  open: boolean
+  onToggle: () => void
+  onAnalyze: () => void
+  onDelete: () => void
+}) {
+  const report = entry?.report ?? null
+  const loading = entry?.loading ?? false
+  const error = entry?.error ?? null
+  const what = `${item.team} news from ${clock(item.ts)}`
+  const reportId = `kx-report-${item.id}`
+  const s = report?.summary
+  const current = report ? isCurrent(report, settings) : true
+  const net = s ? s.edgeEstimate - s.feeEstimate : 0
+  return (
+    <li className={`kx-event${open ? ' is-open' : ''}${!report && !loading && !error ? ' is-idle' : ''}`}>
+      <div className="kx-event-row">
+        <div className="kx-id">
+          <span className="kx-team">{item.team}</span>
+          <div className="kx-id-main">
+            <div className="kx-id-line">
+              {item.player && <span className="kx-who">{item.player}</span>}
+              {item.source === 'auto' && <span className="kx-pill kx-pill-auto">Auto</span>}
+              {isNew && <span className="kx-pill kx-pill-auto">New</span>}
+              <span className="kx-id-note">{item.note || <span className="muted">No note</span>}</span>
+            </div>
+            <div className="muted small mono">{clock(item.ts)}</div>
           </div>
-          <div className="muted small mono">{when(item.ts)}</div>
         </div>
-        <div className="kx-news-actions">
-          <button type="button" className="action-button" onClick={analyse} disabled={loading}>
-            {loading ? 'Reading Kalshi…' : report ? 'Run again' : 'Analyze'}
-          </button>
-          {open && (
-            <button type="button" className="chip" onClick={() => setOpen(false)}>
-              Hide
-            </button>
+        <div className={`kx-results${report && !current ? ' is-stale' : ''}`}>
+          {loading ? (
+            <span className="muted small">Reading Kalshi…</span>
+          ) : report && s ? (
+            <>
+              <Mini value={`${s.marketsMoved} of ${s.marketsWithQuote}`} label="moved" />
+              <Mini value={s.medianDelayHighSeconds == null ? '–' : `≤ ${s.medianDelayHighSeconds} s`} label="median held" />
+              <Mini value={qty(s.staleContracts)} label="at old price" />
+              <Mini value={money(net)} label="after fees" neg={net < 0} />
+            </>
+          ) : (
+            !error && <span className="muted small">Not analyzed yet</span>
           )}
-          <button type="button" className="chip kx-delete" onClick={remove} aria-label={`Delete ${item.team} news from ${when(item.ts)}`}>
+          {(error || (report && (!current || !report.windowClosed))) && (
+            <div className="kx-results-note">
+              {error && <span className="kx-warn small">{error}</span>}
+              {report && !report.windowClosed && <span className="kx-pill kx-pill-warn">Window still open</span>}
+              {report && !current && (
+                <span className="kx-pill kx-pill-warn">
+                  {`Ran at ${cents(report.threshold)}, ${report.windowMinutes} min${report.allSeries ? ', all stats' : ''}. Run again for current settings`}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="kx-actions">
+          <button type="button" className="action-button" onClick={onAnalyze} disabled={loading} aria-label={`${report ? 'Run again' : 'Analyze'}: ${what}`}>
+            {loading ? 'Reading…' : report ? 'Run again' : 'Analyze'}
+          </button>
+          <button
+            type="button"
+            id={`kx-disc-${item.id}`}
+            className="kx-disclose"
+            aria-expanded={open}
+            aria-controls={reportId}
+            aria-label={`${open ? 'Hide' : 'Show'} report for ${what}`}
+            onClick={onToggle}
+          >
+            <Chevron />
+          </button>
+          <button type="button" className="action-button kx-delete" onClick={onDelete} aria-label={`Delete ${what}`}>
             Delete
           </button>
         </div>
       </div>
       {open && (
-        <>
-          {error && <div className="error">{error}</div>}
+        <div className="kx-event-report" id={reportId}>
           {loading && <p className="muted small">Pulling candles and trades for each market…</p>}
+          {!loading && !report && !error && (
+            <p className="muted small">
+              Not analyzed yet.{' '}
+              <button type="button" className="action-button" onClick={onAnalyze}>
+                Analyze
+              </button>
+            </p>
+          )}
+          {error && <div className="error">{error}</div>}
           {report && <ReportView report={report} />}
-        </>
-      )}
-    </li>
-  )
-}
-
-// ---- Every event at once ---------------------------------------------------------------------
-
-type AllRow = { news: KalshiNews; report: KalshiReport | null; error: string | null }
-
-/** One line per logged event, then the totals: the "is this worth it" view, without opening each event. */
-function AnalyzeAll({ token, news, settings }: { token: string; news: KalshiNews[]; settings: Settings }) {
-  const [rows, setRows] = useState<AllRow[] | null>(null)
-  const [done, setDone] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const run = useRef(0)
-
-  async function analyseAll() {
-    const id = ++run.current
-    setBusy(true)
-    setDone(0)
-    const out: AllRow[] = news.map((n) => ({ news: n, report: null, error: null }))
-    setRows([...out])
-    // Two at a time: each report is itself a burst of Kalshi calls.
-    let next = 0
-    async function worker() {
-      while (next < out.length) {
-        const i = next++
-        try {
-          out[i] = { ...out[i], report: await getKalshiReport(token, out[i].news.id, settings.threshold, settings.windowMinutes, settings.allSeries) }
-        } catch (e) {
-          out[i] = { ...out[i], error: errorText(e) }
-        }
-        if (id !== run.current) return
-        setRows([...out])
-        setDone((d) => d + 1)
-      }
-    }
-    await Promise.all([worker(), worker()])
-    if (id === run.current) setBusy(false)
-  }
-
-  const finished = (rows ?? []).filter((r) => r.report)
-  const total = finished.reduce(
-    (acc, r) => {
-      const s = r.report!.summary
-      return {
-        moved: acc.moved + s.marketsMoved,
-        checked: acc.checked + s.marketsChecked,
-        stale: acc.stale + s.staleContracts,
-        edge: acc.edge + s.edgeEstimate,
-        fee: acc.fee + s.feeEstimate,
-      }
-    },
-    { moved: 0, checked: 0, stale: 0, edge: 0, fee: 0 },
-  )
-
-  return (
-    <div className="kx-all">
-      <div className="kx-row">
-        <button type="button" className="action-button" onClick={analyseAll} disabled={busy || news.length === 0}>
-          {busy ? `Analyzing ${done} of ${news.length}…` : 'Analyze all'}
-        </button>
-        <span className="muted small">One line per event, with the same settings as above.</span>
-      </div>
-      {rows && (
-        <div className="kx-scroll">
-          <table className="us-table kx-table">
-            <thead>
-              <tr>
-                <th scope="col">News</th>
-                <th scope="col" className="us-num">Moved</th>
-                <th scope="col" className="us-num">Median delay</th>
-                <th scope="col" className="us-num">Stale fills</th>
-                <th scope="col" className="us-num">Edge − fees (est.)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const s = r.report?.summary
-                return (
-                  <tr key={r.news.id}>
-                    <th scope="row">
-                      <span className="mono">{r.news.team}</span> <span className="muted small">{when(r.news.ts)}</span>
-                      {r.news.source === 'auto' && <span className="kx-pill kx-pill-auto">Auto</span>}
-                      {r.error && <div className="kx-warn small">{r.error}</div>}
-                      {r.report && !r.report.windowClosed && <div className="kx-warn small">window still open</div>}
-                    </th>
-                    <td className="us-num mono">{s ? `${s.marketsMoved} of ${s.marketsChecked}` : r.error ? '–' : '…'}</td>
-                    <td className="us-num mono">{s?.medianDelayHighSeconds == null ? '–' : `≤ ${s.medianDelayHighSeconds} s`}</td>
-                    <td className="us-num mono">{s ? qty(s.staleContracts) : '–'}</td>
-                    <td className="us-num mono">{s ? money(s.edgeEstimate - s.feeEstimate) : '–'}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-            {finished.length > 0 && (
-              <tfoot>
-                <tr>
-                  <th scope="row">{`All ${finished.length} analyzed`}</th>
-                  <td className="us-num mono">{`${total.moved} of ${total.checked}`}</td>
-                  <td className="us-num mono">–</td>
-                  <td className="us-num mono">{qty(total.stale)}</td>
-                  <td className={`us-num mono${total.edge - total.fee < 0 ? ' kx-warn' : ''}`}>{money(total.edge - total.fee)}</td>
-                </tr>
-              </tfoot>
-            )}
-          </table>
         </div>
       )}
-    </div>
+    </li>
   )
 }
 
@@ -676,49 +845,249 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     windowMinutes: status.defaultWindowMinutes,
     allSeries: false,
   })
+  const [reports, setReports] = useState<Record<number, Entry>>({})
+  const [open, setOpen] = useState<Set<number>>(new Set())
+  const [logOpen, setLogOpen] = useState(() => !status.detector.running || news.length === 0)
+  const [done, setDone] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const seenMaxId = useRef(news.reduce((m, n) => Math.max(m, n.id), 0))
+  const run = useRef(0)
+  const seqs = useRef<Record<number, number>>({})
+  const pendingFocus = useRef<{ gone: number; to: number | 'h2' } | null>(null)
+  const headRef = useRef<HTMLHeadingElement>(null)
+
+  // Report state survives a refresh; drop ids that are no longer listed. Then, after a delete, move focus on.
+  useEffect(() => {
+    const ids = new Set(news.map((n) => n.id))
+    setReports((r) => (Object.keys(r).every((k) => ids.has(Number(k))) ? r : Object.fromEntries(Object.entries(r).filter(([k]) => ids.has(Number(k))))))
+    setOpen((o) => ([...o].every((id) => ids.has(id)) ? o : new Set([...o].filter((id) => ids.has(id)))))
+    const pf = pendingFocus.current
+    if (pf && !ids.has(pf.gone)) {
+      pendingFocus.current = null
+      const el = pf.to === 'h2' ? headRef.current : document.getElementById(`kx-disc-${pf.to}`)
+      el?.focus()
+    }
+  }, [news])
+
+  const patch = useCallback((id: number, p: Partial<Entry>) => {
+    setReports((r) => {
+      const base: Entry = r[id] ?? { report: null, error: null, loading: false }
+      return { ...r, [id]: { ...base, ...p } }
+    })
+  }, [])
+
+  const fetchOne = useCallback(
+    async (id: number, s: Settings) => {
+      const seq = (seqs.current[id] = (seqs.current[id] ?? 0) + 1)
+      patch(id, { loading: true, error: null })
+      try {
+        const report = await getKalshiReport(token, id, s.threshold, s.windowMinutes, s.allSeries)
+        if (seqs.current[id] === seq) patch(id, { report, error: null, loading: false })
+      } catch (e) {
+        if (seqs.current[id] === seq) patch(id, { error: errorText(e), loading: false })
+      }
+    },
+    [token, patch],
+  )
+
+  async function analyseAll() {
+    const id = ++run.current
+    const ids = news.map((n) => n.id)
+    const s = settings
+    setBusy(true)
+    setDone(0)
+    // Two at a time: each report is itself a burst of Kalshi calls.
+    let next = 0
+    async function worker() {
+      while (next < ids.length) {
+        if (id !== run.current) return
+        const i = next++
+        await fetchOne(ids[i], s)
+        if (id !== run.current) return
+        setDone((d) => d + 1)
+      }
+    }
+    await Promise.all([worker(), worker()])
+    if (id === run.current) setBusy(false)
+  }
+
+  function analyseOne(id: number) {
+    setOpen((o) => new Set(o).add(id))
+    void fetchOne(id, settings)
+  }
+
+  function toggle(id: number) {
+    setOpen((o) => {
+      const n = new Set(o)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  }
+
+  async function remove(item: KalshiNews, index: number) {
+    if (!window.confirm(`Delete the ${item.team} news from ${when(item.ts)}? This can't be undone.`)) return
+    try {
+      await deleteKalshiNews(token, item.id)
+      const next = news[index + 1] ?? news[index - 1]
+      pendingFocus.current = { gone: item.id, to: next ? next.id : 'h2' }
+      onChange()
+    } catch (e) {
+      patch(item.id, { error: errorText(e) })
+    }
+  }
+
+  // Totals over every event with a report.
+  const analysed = news.map((n) => reports[n.id]?.report).filter((r): r is KalshiReport => !!r)
+  const sum = analysed.reduce(
+    (a, r) => ({
+      moved: a.moved + r.summary.marketsMoved,
+      quoted: a.quoted + r.summary.marketsWithQuote,
+      checked: a.checked + r.summary.marketsChecked,
+      stale: a.stale + r.summary.staleContracts,
+      edge: a.edge + r.summary.edgeEstimate,
+      fee: a.fee + r.summary.feeEstimate,
+      withFills: a.withFills + (r.summary.staleContracts > 0 ? 1 : 0),
+      openWin: a.openWin + (r.windowClosed ? 0 : 1),
+      older: a.older + (isCurrent(r, settings) ? 0 : 1),
+      asym: a.asym + asymmetric(r.rows),
+    }),
+    { moved: 0, quoted: 0, checked: 0, stale: 0, edge: 0, fee: 0, withFills: 0, openWin: 0, older: 0, asym: 0 },
+  )
+  const totalNet = sum.edge - sum.fee
+
+  // Group by US-Eastern day, keeping the list's own order.
+  const days: { key: string; label: string; items: { n: KalshiNews; index: number }[] }[] = []
+  news.forEach((n, index) => {
+    const key = dayKey(n.ts)
+    let d = days[days.length - 1]
+    if (!d || d.key !== key) {
+      d = { key, label: dayLabel(n.ts), items: [] }
+      days.push(d)
+    }
+    d.items.push({ n, index })
+  })
+
+  const thr = Math.round(settings.threshold * 100)
   return (
-    <section className="panel kx-list" aria-label="Logged news">
+    <section className="panel kx-list" aria-labelledby="kx-news-h">
       <div className="panel-head">
-        <h2>Logged news</h2>
-        <span className="muted small">{`${news.length} ${news.length === 1 ? 'event' : 'events'}`}</span>
+        <h2 id="kx-news-h" ref={headRef} tabIndex={-1}>
+          Logged news
+        </h2>
+        <span className="kx-head-side">
+          <span className="muted small">{plural(news.length, 'event', 'events')}</span>
+          <button type="button" className={`chip${logOpen ? ' on' : ''}`} aria-expanded={logOpen} onClick={() => setLogOpen((v) => !v)}>
+            Log news by hand
+          </button>
+        </span>
       </div>
-      <div className="kx-row">
-        <label className="kx-field">
-          Move threshold
-          <input
-            type="number"
-            min={1}
-            max={50}
-            value={Math.round(settings.threshold * 100)}
-            onChange={(e) => setSettings({ ...settings, threshold: Math.min(50, Math.max(1, Number(e.target.value))) / 100 })}
+      {logOpen && <LogNews token={token} onLogged={onChange} />}
+
+      {analysed.length > 0 && (
+        <div className="kx-totals-wrap">
+          <h3>
+            {`Across ${plural(analysed.length, 'analyzed event', 'analyzed events')}`}
+            {sum.openWin > 0 && ` (${sum.openWin} still open)`}
+            {sum.older > 0 && ` (${sum.older} more ran with older settings)`}
+          </h3>
+          <Tiles
+            tiles={[
+              {
+                value: `${sum.moved} of ${sum.quoted}`,
+                label: 'quoted markets moved',
+                sub: sum.checked > sum.quoted ? `${sum.checked} checked, ${sum.checked - sum.quoted} had no quote before the news` : undefined,
+              },
+              { value: `${sum.withFills} of ${analysed.length}`, label: 'events with fills at the old price' },
+              { value: qty(sum.stale), label: 'contracts filled at the old price' },
+              {
+                value: money(totalNet),
+                label: 'edge after fees (estimate)',
+                sub: `edge ${money(sum.edge)}, fees ${money(sum.fee)}`,
+                warn: totalNet < 0,
+              },
+            ]}
           />
-          ¢
-        </label>
-        <label className="kx-field">
-          Window
-          <input
-            type="number"
-            min={1}
-            max={180}
-            value={settings.windowMinutes}
-            onChange={(e) => setSettings({ ...settings, windowMinutes: Math.min(180, Math.max(1, Number(e.target.value))) })}
-          />
-          min each side
-        </label>
-        <label className="kx-field">
-          <input type="checkbox" checked={settings.allSeries} onChange={(e) => setSettings({ ...settings, allSeries: e.target.checked })} />
-          All stats, not just points, when no player is set
-        </label>
+          <AsymmetryWarning n={sum.asym} />
+        </div>
+      )}
+
+      <details className="kx-settings">
+        <summary>
+          {`A move is ${thr}¢ or more, within ${settings.windowMinutes} min each side of the news, ${settings.allSeries ? 'all stats' : 'points markets only'} when no player is named. `}
+          <span className="kx-change">Change</span>
+        </summary>
+        <div className="kx-row">
+          <label className="kx-field">
+            Move threshold
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={thr}
+              onChange={(e) => setSettings({ ...settings, threshold: Math.min(50, Math.max(1, Number(e.target.value))) / 100 })}
+            />
+            ¢
+          </label>
+          <label className="kx-field">
+            Window
+            <input
+              type="number"
+              min={1}
+              max={180}
+              value={settings.windowMinutes}
+              onChange={(e) => setSettings({ ...settings, windowMinutes: Math.min(180, Math.max(1, Number(e.target.value))) })}
+            />
+            min each side
+          </label>
+          <div className="segmented sm" role="group" aria-label="Markets to read when no player is named">
+            <button type="button" className={`segment${settings.allSeries ? '' : ' on'}`} aria-pressed={!settings.allSeries} onClick={() => setSettings({ ...settings, allSeries: false })}>
+              Points only
+            </button>
+            <button type="button" className={`segment${settings.allSeries ? ' on' : ''}`} aria-pressed={settings.allSeries} onClick={() => setSettings({ ...settings, allSeries: true })}>
+              All stats
+            </button>
+          </div>
+        </div>
+      </details>
+
+      <div className="kx-run">
+        <button type="button" className="kx-primary" onClick={analyseAll} disabled={busy || news.length === 0}>
+          {busy ? 'Analyzing…' : 'Analyze all'}
+        </button>
+        {busy && (
+          <span className="kx-progress-wrap">
+            <span className="progress" role="progressbar" aria-label="Analyzing events" aria-valuemin={0} aria-valuemax={news.length} aria-valuenow={Math.min(done, news.length)}>
+              <span className="progress-bar" style={{ display: 'block', width: `${news.length ? (Math.min(done, news.length) / news.length) * 100 : 0}%` }} />
+            </span>
+            <span className="muted small mono">{`${Math.min(done, news.length)} of ${news.length}`}</span>
+          </span>
+        )}
       </div>
-      <AnalyzeAll token={token} news={news} settings={settings} />
+
       {news.length === 0 ? (
         <p className="us-empty muted small">Nothing logged yet. When a beat writer posts injury or lineup news, log it above.</p>
       ) : (
-        <ul className="kx-news-list">
-          {news.map((n) => (
-            <NewsItem key={n.id} token={token} item={n} settings={settings} onDeleted={onChange} />
-          ))}
-        </ul>
+        days.map((d) => (
+          <div key={d.key}>
+            <h3 className="kx-day">{d.label}</h3>
+            <ul className="row-list kx-events">
+              {d.items.map(({ n, index }) => (
+                <EventRow
+                  key={n.id}
+                  item={n}
+                  entry={reports[n.id]}
+                  settings={settings}
+                  isNew={n.id > seenMaxId.current}
+                  open={open.has(n.id)}
+                  onToggle={() => toggle(n.id)}
+                  onAnalyze={() => analyseOne(n.id)}
+                  onDelete={() => void remove(n, index)}
+                />
+              ))}
+            </ul>
+          </div>
+        ))
       )}
     </section>
   )
@@ -759,12 +1128,14 @@ export default function AdminKalshi() {
     if (token) void load(token)
   }, [token, load])
 
-  // Keep the poller panel current while it runs.
+  // Keep the watchers current: every 15 s while the poller runs, every 30 s while only the detector does.
+  const pollerRunning = status?.poller.running ?? false
+  const detectorRunning = status?.detector.running ?? false
   useEffect(() => {
-    if (!token || !status?.poller.running) return
-    const h = window.setInterval(() => void load(token), 15_000)
+    if (!token || (!pollerRunning && !detectorRunning)) return
+    const h = window.setInterval(() => void load(token), pollerRunning ? 15_000 : 30_000)
     return () => window.clearInterval(h)
-  }, [token, status?.poller.running, load])
+  }, [token, pollerRunning, detectorRunning, load])
 
   function submitToken(e: FormEvent) {
     e.preventDefault()
@@ -776,7 +1147,7 @@ export default function AdminKalshi() {
     setToken(t)
   }
 
-  const header = (
+  const header: ReactNode = (
     <PageHeader
       eyebrow="Admin"
       title="Kalshi stale props"
@@ -809,10 +1180,11 @@ export default function AdminKalshi() {
       {!status && !error && <p className="muted">Loading&hellip;</p>}
       {status && news && (
         <>
-          <LogNews token={token} onLogged={() => void load(token)} />
+          <section className="panel kx-status" aria-label="Watchers">
+            <Detector token={token} status={status} onChange={() => void load(token)} />
+            <Poller token={token} status={status} onChange={() => void load(token)} />
+          </section>
           <NewsList token={token} news={news} status={status} onChange={() => void load(token)} />
-          <Detector token={token} status={status} onChange={() => void load(token)} />
-          <Poller token={token} status={status} onChange={() => void load(token)} />
           <Caveats status={status} />
         </>
       )}
