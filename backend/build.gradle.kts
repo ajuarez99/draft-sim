@@ -23,6 +23,8 @@ dependencies {
     // specs/020-ai-weekly-recap: the only paid outbound dependency. Inert unless
     // draftsim.recap.enabled AND a non-blank ANTHROPIC_API_KEY (RecapEnabledCondition).
     implementation("com.anthropic:anthropic-java:2.68.0")
+    // The NBA publishes its official injury report as a PDF only (claude/kalshi-official-injury-report.md).
+    implementation("org.apache.pdfbox:pdfbox:3.0.8")
 
     annotationProcessor("org.springframework.boot:spring-boot-configuration-processor")
 

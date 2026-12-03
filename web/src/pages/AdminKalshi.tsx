@@ -7,6 +7,7 @@ import {
   getKalshiContext,
   getKalshiGames,
   getKalshiNews,
+  getKalshiOfficialReport,
   getKalshiReport,
   getKalshiStatus,
   logKalshiNews,
@@ -17,6 +18,7 @@ import {
   type KalshiLogged,
   type KalshiMarketRow,
   type KalshiNews,
+  type KalshiOfficialReport,
   type KalshiReport,
   type KalshiStatus,
 } from '../api'
@@ -939,6 +941,8 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const [pickedNight, setPickedNight] = useState<string | null>(null)
   const [context, setContext] = useState<KalshiContext | null>(null)
   const [contextError, setContextError] = useState<string | null>(null)
+  const [official, setOfficial] = useState<KalshiOfficialReport | null>(null)
+  const [officialError, setOfficialError] = useState<string | null>(null)
   const [hotId, setHotId] = useState<number | null>(null)
   const [rowHoverId, setRowHoverId] = useState<number | null>(null)
   const seenMaxId = useRef(news.reduce((m, n) => Math.max(m, n.id), 0))
@@ -987,6 +991,25 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         if (ctl.signal.aborted) return
         setContext(null)
         setContextError(errorText(e))
+      })
+    return () => ctl.abort()
+  }, [token, night, contextRefresh])
+
+  // The NBA's own injury reports for the night: a separate call, because a cold night reads about 80 PDFs and must not hold
+  // up the games and injuries. Same refresh rule as the context. While it loads, or if it fails, the reasons work without it.
+  useEffect(() => {
+    if (!night) return
+    const ctl = new AbortController()
+    getKalshiOfficialReport(token, night, ctl.signal)
+      .then((o) => {
+        setOfficial(o)
+        setOfficialError(null)
+      })
+      .catch((e) => {
+        if (ctl.signal.aborted) return
+        // Keep the last good read: one failed 30 s refresh must not flip every NBA-report reason off and back. Another
+        // night's read is never applied (the reasons check its date), so keeping it here is safe.
+        setOfficialError(errorText(e))
       })
     return () => ctl.abort()
   }, [token, night, contextRefresh])
@@ -1123,6 +1146,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     reasons[n.id] = reasonFor({
       event: n,
       context: ctx,
+      official: official && official.date === night ? official : null,
       report: views[n.id].report,
       others: nightNews.filter((o) => o.id !== n.id && o.team === n.team).map((o) => ({ event: o, report: views[o.id].report })),
     })
@@ -1188,6 +1212,10 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
           onAnalyze={analyseOne}
           nowMs={nowMs}
         />
+      )}
+
+      {night && nightNews.length > 0 && officialError && (
+        <p className="muted small">{`Couldn't read the NBA's official injury report: ${officialError}. ${official && official.date === night ? 'Showing the last read.' : 'Reasons use ESPN and prices only.'}`}</p>
       )}
 
       {analysed.length > 0 && (

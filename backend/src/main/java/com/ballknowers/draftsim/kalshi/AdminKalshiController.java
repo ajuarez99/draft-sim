@@ -33,6 +33,8 @@ public class AdminKalshiController {
     static final BigDecimal MIN_THRESHOLD = new BigDecimal("0.01");
     static final BigDecimal MAX_THRESHOLD = new BigDecimal("0.50");
     static final int MAX_WINDOW_MINUTES = 180;
+    /** Oldest night /official-report accepts. ARBITRARY: the start of the 2025-26 season; older reports were not checked. */
+    static final LocalDate OFFICIAL_REPORT_EARLIEST = LocalDate.of(2025, 10, 1);
 
     private final KalshiService service;
     private final KalshiPoller poller;
@@ -40,9 +42,11 @@ public class AdminKalshiController {
     private final KalshiClient client;
     private final KalshiNewsDetector detector;
     private final KalshiContext context;
+    private final NbaOfficialReport officialReport;
 
     public AdminKalshiController(KalshiService service, KalshiPoller poller, KalshiRepository repo, KalshiClient client,
-                                 KalshiNewsDetector detector, KalshiContext context) {
+                                 KalshiNewsDetector detector, KalshiContext context, NbaOfficialReport officialReport) {
+        this.officialReport = officialReport;
         this.detector = detector;
         this.context = context;
         this.service = service;
@@ -188,6 +192,30 @@ public class AdminKalshiController {
             }
         }
         return ResponseEntity.ok(context.context(d));
+    }
+
+    /** The NBA's official injury reports for one night: status changes and the last listing. Separate from /context: a cold night reads ~80 PDFs. */
+    @GetMapping("/official-report")
+    public ResponseEntity<?> officialReport(@RequestParam(required = false) String date) {
+        LocalDate d;
+        if (date == null || date.isBlank()) {
+            d = context.tonight();
+        } else {
+            try {
+                d = LocalDate.parse(date.trim());
+            } catch (DateTimeParseException e) {
+                return bad("bad_date", "date must be YYYY-MM-DD");
+            }
+        }
+        // Not before the first season the NBA's report archive is known to cover, and not past tomorrow: each date is ~85 downloads.
+        if (d.isBefore(OFFICIAL_REPORT_EARLIEST) || d.isAfter(context.tonight().plusDays(1))) {
+            return bad("bad_date", "date must be from " + OFFICIAL_REPORT_EARLIEST + " to tomorrow");
+        }
+        try {
+            return ResponseEntity.ok(officialReport.forNight(d));
+        } catch (NbaOfficialReport.Unavailable e) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(body("code", "nba_report_unavailable", "message", e.getMessage()));
+        }
     }
 
     @ExceptionHandler(KalshiClient.KalshiException.class)

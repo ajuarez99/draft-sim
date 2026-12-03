@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { KalshiContext, KalshiMarketRow, KalshiNews, KalshiReport } from './api'
+import type { KalshiContext, KalshiMarketRow, KalshiNews, KalshiOfficialChange, KalshiOfficialReport, KalshiReport } from './api'
 import {
   directionFromNote,
   directionFromRows,
+  eventFacts,
   nightKey,
   normName,
   pickTickStep,
@@ -343,5 +344,203 @@ describe('placeRow', () => {
     expect(p.slice(0, 4).map((x) => x.sub)).toEqual([0, 1, 2, 3])
     expect(p[4].label).toBe(false)
     expect(p[4].sub).toBeLessThan(4)
+  })
+})
+
+// ---- The NBA's official injury report as a reason source ---------------------------------------
+
+const at = (hhmm: string) => `2026-12-02T${hhmm}:00Z`
+const official = (over: Partial<KalshiOfficialReport> = {}): KalshiOfficialReport => ({
+  date: '2026-12-01',
+  changes: [],
+  latest: [],
+  reportsRead: 40,
+  firstReportAt: at('11:00'), // 6:00 AM ET Dec 2 is 11:00Z; the helper's date only matters relatively
+  lastReportAt: at('00:30'),
+  missing: 0,
+  failed: 0,
+  notSubmitted: [],
+  ...over,
+})
+
+describe('reasonFor: the NBA report', () => {
+  // The event is 7:42 PM ET Dec 1 = 2026-12-02T00:42:10Z; reports are 15-minute slots around it.
+  const ev = news({ subject: 'Scottie Barnes', team: 'TOR', note: 'Auto: 4 of 8 Scottie Barnes props repriced (4 down, 0 up, 0 widened, 0 flat, 0 pulled)' })
+  const change = (over: Partial<KalshiOfficialChange> = {}): KalshiOfficialChange => ({
+    player: 'Scottie Barnes',
+    team: 'TOR',
+    matchup: 'TOR@SAS',
+    from: 'Questionable',
+    to: 'Out',
+    reason: 'Injury/Illness - Right Elbow Contusion',
+    fromReason: 'Injury/Illness - Right Knee Soreness',
+    firstFiling: false,
+    reportAt: '2026-12-02T00:45:00Z', // 7:45 PM ET
+    ...over,
+  })
+  const early = { firstReportAt: '2026-12-01T11:00:00Z' } // 6:00 AM ET the same night
+
+  it('an official change beats an ESPN injury, and says how long after Kalshi moved it first appeared', () => {
+    const injuries = [{ player: 'Scottie Barnes', team: 'TOR', status: 'Out', comment: 'elbow', date: '2026-12-02T00:50:00Z' }]
+    const r = reasonFor({ event: ev, context: ctx({ injuries }), report: null, others: [], official: official({ ...early, changes: [change()] }) })
+    expect(r.kind).toBe('official')
+    expect(r.tag).toBe('NBA report')
+    expect(r.text).toBe('Official report: Questionable → Out (Right Elbow Contusion) · first in the 7:45 PM report, 3 min after Kalshi moved.')
+  })
+
+  it('a change before the move says so', () => {
+    const r = reasonFor({
+      event: ev,
+      context: null,
+      report: null,
+      others: [],
+      official: official({ ...early, changes: [change({ reportAt: '2026-12-02T00:30:00Z' })] }),
+    })
+    expect(r.text).toMatch(/first in the 7:30 PM report, 12 min before Kalshi moved\.$/)
+  })
+
+  it('first listing and dropping off read as such', () => {
+    const added = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, changes: [change({ from: null })] }) })
+    expect(added.text).toMatch(/^Official report: Added as Out \(Right Elbow Contusion\)/)
+    const dropped = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, changes: [change({ to: null })] }) })
+    expect(dropped.text).toMatch(/^Official report: Dropped off the report/)
+  })
+
+  it('a change outside the window does not count: three hours before is the edge, after an hour is too late', () => {
+    const tooLate = change({ reportAt: '2026-12-02T01:50:00Z' }) // 68 min after
+    const tooEarly = change({ reportAt: '2026-12-01T21:30:00Z' }) // 3 h 12 min before
+    const r1 = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, changes: [tooLate] }) })
+    // Not a change near the move, and it moved him to Out only AFTER it: before it he was Questionable, so that is his standing.
+    // His reason then was the knee, not the elbow he was moved to Out for.
+    expect(r1.text).toMatch(/^Official report: Questionable \(Right Knee Soreness\), listed since 6:00 AM\.$/)
+    const r2 = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, changes: [tooEarly] }) })
+    expect(r2.text).toMatch(/^Official report: Out \(Right Elbow Contusion\), listed since 4:30 PM\.$/)
+  })
+
+  it('a standing status beats a price guess; Available is not a reason', () => {
+    const listed = { player: 'Scottie Barnes', team: 'TOR', matchup: 'TOR@SAS', status: 'Questionable', reason: 'Injury/Illness - Right Knee Soreness', since: '2026-12-01T11:00:00Z' }
+    const r = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, latest: [listed] }) })
+    expect(r.kind).toBe('official')
+    expect(r.text).toBe('Official report: Questionable (Right Knee Soreness), listed since 6:00 AM.')
+    const avail = reasonFor({
+      event: ev,
+      context: null,
+      report: null,
+      others: [],
+      official: official({ ...early, latest: [{ ...listed, status: 'Available' }] }),
+    })
+    expect(avail.kind).not.toBe('official')
+    expect(avail.text).not.toMatch(/Not on the NBA injury report/)
+  })
+
+  it("a teammate's Out explains an up move, and only an up or widened one", () => {
+    const sub = news({ id: 5, subject: 'Immanuel Quickley', team: 'TOR', note: 'Auto: 6 of 8 Immanuel Quickley props repriced (0 down, 6 up, 0 widened, 0 flat, 0 pulled)' })
+    const mate = change({ player: 'Scottie Barnes' })
+    const up = reasonFor({ event: sub, context: null, report: null, others: [], official: official({ ...early, changes: [mate] }) })
+    expect(up.kind).toBe('official')
+    expect(up.text).toBe('Likely more minutes: Scottie Barnes went Questionable → Out in the 7:45 PM report.')
+    const down = news({ id: 6, subject: 'Immanuel Quickley', team: 'TOR', note: 'Auto: 6 of 8 Immanuel Quickley props repriced (6 down, 0 up, 0 widened, 0 flat, 0 pulled)' })
+    const r = reasonFor({ event: down, context: null, report: null, others: [], official: official({ ...early, changes: [mate] }) })
+    expect(r.kind).toBe('price')
+    // A teammate on another team does not count.
+    const other = reasonFor({ event: sub, context: null, report: null, others: [], official: official({ ...early, changes: [{ ...mate, team: 'SAS' }] }) })
+    expect(other.kind).toBe('price')
+  })
+
+  it('"Not on the NBA injury report" is appended only when the report loaded, and only to the weak lines', () => {
+    const quiet = official({ ...early })
+    const r = reasonFor({ event: ev, context: null, report: null, others: [], official: quiet })
+    expect(r.text).toMatch(/Not on the NBA injury report\.$/)
+    // Report not loaded (null), failed to read anything (reportsRead 0): no claim.
+    expect(reasonFor({ event: ev, context: null, report: null, others: [], official: null }).text).not.toMatch(/Not on the NBA/)
+    expect(reasonFor({ event: ev, context: null, report: null, others: [], official: official({ reportsRead: 0 }) }).text).not.toMatch(/Not on the NBA/)
+    // A price guess gets it too.
+    const priced = reasonFor({ event: ev, context: null, report: null, others: [], official: quiet })
+    expect(priced.kind).toBe('price')
+    // An ESPN line is a real source and is left alone.
+    const injuries = [{ player: 'Scottie Barnes', team: 'TOR', status: 'Out', comment: null, date: '2026-12-02T00:50:00Z' }]
+    const espn = reasonFor({ event: ev, context: ctx({ injuries }), report: null, others: [], official: quiet })
+    expect(espn.kind).toBe('injury')
+    expect(espn.text).not.toMatch(/Not on the NBA/)
+  })
+
+  it("the facts carry his status history through the night", () => {
+    const r = reasonFor({
+      event: ev,
+      context: null,
+      report: null,
+      others: [],
+      official: official({ ...early, changes: [change({ reportAt: '2026-12-02T00:45:00Z' })] }),
+    })
+    expect(r.officialHistory).toBe('6:00 AM Questionable → 7:45 PM Out')
+    const facts = eventFacts(ev, undefined, r, null)
+    expect(facts.find((f) => f.k === 'NBA report')?.v).toBe('6:00 AM Questionable → 7:45 PM Out')
+  })
+
+  // ---- Fix pass after the code review ----
+
+  it("a team's first filing is a standing status, not news, and never explains a teammate's move", () => {
+    const first = change({ from: null, firstFiling: true, fromReason: null, reportAt: '2026-12-02T00:30:00Z' })
+    const r = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, changes: [first] }) })
+    expect(r.kind).toBe('official')
+    expect(r.text).toBe("Official report: Out (Right Elbow Contusion), from the team's first filing at 7:30 PM.")
+    const sub = news({ id: 5, subject: 'Immanuel Quickley', team: 'TOR', note: 'Auto: 6 of 8 Immanuel Quickley props repriced (0 down, 6 up, 0 widened, 0 flat, 0 pulled)' })
+    const m = reasonFor({ event: sub, context: null, report: null, others: [], official: official({ ...early, changes: [first] }) })
+    expect(m.kind).toBe('price')
+  })
+
+  it('a real change near the move outranks a first filing that is nearer', () => {
+    const real = change({ player: 'Scottie Barnes', reportAt: '2026-12-02T00:15:00Z' }) // 27 min before
+    const first = change({ player: 'Scottie Barnes', from: null, firstFiling: true, reportAt: '2026-12-02T00:40:00Z' })
+    const r = reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...early, changes: [first, real] }) })
+    expect(r.text).toMatch(/Questionable → Out/)
+  })
+
+  it('among several teammates ruled out, the nearest to the move wins, then Out before Doubtful', () => {
+    const sub = news({ id: 5, subject: 'Immanuel Quickley', team: 'TOR', note: 'Auto: 6 of 8 Immanuel Quickley props repriced (0 down, 6 up, 0 widened, 0 flat, 0 pulled)' })
+    const far = change({ player: 'Aaa Far', reportAt: '2026-12-02T00:15:00Z' })
+    const nearDoubtful = change({ player: 'Bbb Doubtful', to: 'Doubtful', reportAt: '2026-12-02T00:45:00Z' })
+    const nearOut = change({ player: 'Zzz Out', reportAt: '2026-12-02T00:45:00Z' })
+    const r = reasonFor({ event: sub, context: null, report: null, others: [], official: official({ ...early, changes: [far, nearDoubtful, nearOut] }) })
+    expect(r.text).toMatch(/^Likely more minutes: Zzz Out went Questionable → Out/)
+  })
+
+  it('a teammate ruled out explains the move of a subject listed only as Available', () => {
+    const sub = news({ id: 5, subject: 'Immanuel Quickley', team: 'TOR', note: 'Auto: 6 of 8 Immanuel Quickley props repriced (0 down, 6 up, 0 widened, 0 flat, 0 pulled)' })
+    const listed = { player: 'Immanuel Quickley', team: 'TOR', matchup: 'TOR@SAS', status: 'Available', reason: null, since: '2026-12-01T11:00:00Z' }
+    const r = reasonFor({ event: sub, context: null, report: null, others: [], official: official({ ...early, latest: [listed], changes: [change()] }) })
+    expect(r.kind).toBe('official')
+    expect(r.text).toMatch(/^Likely more minutes: Scottie Barnes/)
+  })
+
+  it('no "Not on the NBA injury report" while his team had not filed, or when most slots could not be read', () => {
+    const quiet = { ...early }
+    expect(reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...quiet, notSubmitted: ['TOR'] }) }).text).not.toMatch(/Not on the NBA/)
+    // TOR filed (at 7:45 PM) after this event, which is where the whole roster appeared.
+    const filedLater = change({ player: 'Someone Else', from: null, firstFiling: true, reportAt: '2026-12-02T00:45:00Z' })
+    expect(reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...quiet, changes: [filedLater] }) }).text).not.toMatch(/Not on the NBA/)
+    expect(reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...quiet, reportsRead: 3, failed: 40 }) }).text).not.toMatch(/Not on the NBA/)
+    // Every report read is the claim's basis: all good, team filed: the claim stands.
+    expect(reasonFor({ event: ev, context: null, report: null, others: [], official: official({ ...quiet }) }).text).toMatch(/Not on the NBA injury report\.$/)
+  })
+
+  it('a post-game recap does not explain a pre-game move; a headline just after the move still does', () => {
+    const pre = news({ id: 9, ts: '2026-12-02T00:58:00Z', team: 'NYK', subject: 'Karl-Anthony Towns', note: 'Auto: Karl-Anthony Towns props down: 5 of 8 repriced (5 down, 0 up, 0 widened, 0 flat, 0 pulled)' })
+    const game = { eventSuffix: '26DEC01MILNYK', away: 'MIL', home: 'NYK', tip: '2026-12-02T01:00:00Z', state: 'in' as const }
+    const recap = {
+      headline: 'Kuzma, Ware lead Bucks to 114-103 victory over Towns-less Knicks',
+      description: 'Karl-Anthony Towns sat out.',
+      published: '2026-12-02T03:40:00Z',
+      link: null,
+    }
+    const r = reasonFor({ event: pre, context: ctx({ date: '2026-12-01', games: [game], headlines: [recap] }), report: null, others: [] })
+    expect(r.kind).not.toBe('headline')
+    const fresh = { ...recap, headline: 'Towns (knee) out tonight', published: '2026-12-02T01:20:00Z' }
+    // 22 min after the move but still inside the game window and the 45 min bound.
+    const ok = reasonFor({ event: pre, context: ctx({ date: '2026-12-01', games: [game], headlines: [fresh] }), report: null, others: [] })
+    expect(ok.kind).toBe('headline')
+    // Beyond 45 min after the move, even when no game is known, it is not used.
+    const late = reasonFor({ event: pre, context: ctx({ date: '2026-12-01', games: [], headlines: [{ ...fresh, published: '2026-12-02T02:00:00Z' }] }), report: null, others: [] })
+    expect(late.kind).not.toBe('headline')
   })
 })

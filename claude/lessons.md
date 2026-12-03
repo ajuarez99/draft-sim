@@ -1345,3 +1345,22 @@ falling, even when the ask had risen. Compare only like with like (sides quoted 
 third case too: the bid fell while the ask rose ("spread widened"). That is market makers backing off, not a
 direction, and calling it "down" told Allan a player was likely out when the market only knew news was
 pending (claude/kalshi-timeline-code-review.md S1, 2026-12-02).
+
+## 71. "Not on the list" is only evidence when the list could have had him
+
+The Kalshi page's NBA-report reason said "Not on the NBA injury report." from the LAST report read. After the day
+rollover that report no longer carries the night's games at all, so every player was "not on it". It also said it
+while his team was still NOT YET SUBMITTED (the whole roster appears in one slot when a team files, which can be
+after the move), and when 84 of 85 slots had errored. A negative claim needs the source to cover the question:
+build "who was listed" from every report read, name the teams that had not filed, and make no claim when fewer than
+half the slots were read. A "first appearance" is likewise not news when the whole team appears at once (found by
+the bug-hunt review, 2026-12-03, claude/kalshi-official-report-code-review.md B1, B3, S2).
+
+## 72. A parser checked on one real fixture has only been checked on that fixture
+
+The NBA injury report parser matched `pdftotext -table` on the committed 6:30 PM PDF and still glued a reason that
+wraps over a page break to the next page's first player (about 10 of 14 real reports; the reason column is also
+vertically centred on its row, so a row's text sits above AND below its player line). Before trusting a parser of an
+external layout, run it over many real samples, diff against an independent reader, and assert invariants (every
+reason starts with a known category; every team is one of its matchup's two). Commit the PDFs that showed the bug as
+fixtures (claude/kalshi-official-report-code-review.md B2).

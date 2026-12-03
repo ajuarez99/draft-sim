@@ -5554,6 +5554,55 @@ export const getKalshiContext = (token: string, date?: string, signal?: AbortSig
     adminJson<KalshiContext>,
   )
 
+/** InjuryReportDiff.Change: one player's status moving between two consecutive NBA reports. `from` null: first listed; `to` null: dropped off. */
+export type KalshiOfficialChange = {
+  player: string
+  team: string
+  matchup: string
+  from: string | null
+  to: string | null
+  /** The reason on the report where he now is (`to`). */
+  reason: string | null
+  /** The reason he had on the previous report (`from`); null when `from` is. */
+  fromReason: string | null
+  /** He appears only because his team's first report of the night came in (it was absent or NOT YET SUBMITTED before): routine, not news about him. */
+  firstFiling: boolean
+  reportAt: string
+}
+
+/** InjuryReportDiff.Listed: a player's last-seen row for the night, across every report read. */
+export type KalshiOfficialListed = {
+  player: string
+  team: string
+  matchup: string
+  status: string
+  reason: string | null
+  /** The report where this status first appeared. */
+  since: string
+}
+
+/** GET /api/admin/kalshi/official-report (NbaOfficialReport.Response): the NBA's own injury reports for one night. */
+export type KalshiOfficialReport = {
+  date: string
+  changes: KalshiOfficialChange[]
+  latest: KalshiOfficialListed[]
+  reportsRead: number
+  firstReportAt: string | null
+  lastReportAt: string | null
+  /** Slots the NBA has no report for (403/404). */
+  missing: number
+  /** Slots that errored (timeout, 5xx, unreadable PDF). */
+  failed: number
+  /** The night's teams still not filed in the last report that covers the night. */
+  notSubmitted: string[]
+}
+
+/** 502 `nba_report_unavailable` when no report could be read at all. */
+export const getKalshiOfficialReport = (token: string, date?: string, signal?: AbortSignal) =>
+  apiFetch(`/api/admin/kalshi/official-report${date ? `?date=${encodeURIComponent(date)}` : ''}`, { headers: kalshiHeaders(token), signal }).then(
+    adminJson<KalshiOfficialReport>,
+  )
+
 /** KalshiService.PricePoint (C5). t = seconds from the news; minute resolution: candle END, covering (t-60, t]; low/high are null at seconds resolution. */
 export type KalshiPricePoint = {
   t: number

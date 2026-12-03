@@ -1,4 +1,12 @@
-import type { KalshiContext, KalshiContextGame, KalshiMarketRow, KalshiNews, KalshiReport } from './api'
+import type {
+  KalshiContext,
+  KalshiContextGame,
+  KalshiMarketRow,
+  KalshiNews,
+  KalshiOfficialChange,
+  KalshiOfficialReport,
+  KalshiReport,
+} from './api'
 
 /**
  * Pure helpers for the Kalshi page's night picker, timeline and "likely reason" line (claude/kalshi-stale-watch.md).
@@ -116,12 +124,14 @@ export function eventDirection(n: KalshiNews, report: KalshiReport | null): Dire
 // ---- Likely reason ---------------------------------------------------------------------------
 
 export type Reason = {
-  kind: 'injury' | 'headline' | 'after-tip' | 'price' | 'none'
+  kind: 'official' | 'injury' | 'headline' | 'after-tip' | 'price' | 'none'
   text: string
   /** The small source tag beside the line. */
   tag: string | null
   link?: string | null
   muted?: boolean
+  /** His status through the night on the NBA's report, e.g. "1:00 PM Questionable → 7:00 PM Out"; absent when the report has nothing on him. */
+  officialHistory?: string | null
 }
 
 export const TEAMMATE_WINDOW_MS = 10 * 60_000
@@ -150,17 +160,197 @@ const clockET = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { hour:
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
-/** One reason line per event, first match wins: ESPN injury, ESPN headline, after tip-off, price direction, nothing. */
-export function reasonFor(args: {
+/** A headline counts from this long before the move to this long after it. ARBITRARY. A +6 h window let a post-game recap explain a pre-game move. */
+export const HEADLINE_BEFORE_MS = 2 * 3600_000
+export const HEADLINE_AFTER_MS = 45 * 60_000
+/** When the game is known, a headline later than tip-off plus this is about the game itself. ARBITRARY. */
+export const HEADLINE_AFTER_TIP_MS = 2 * 3600_000
+
+/** The official report only counts for a move from this long before it to this long after it. ARBITRARY: hand-set. */
+export const OFFICIAL_BEFORE_MS = 3 * 3600_000
+export const OFFICIAL_AFTER_MS = 1 * 3600_000
+
+/** "Injury/Illness - Right Knee Soreness" reads as "Right Knee Soreness"; other prefixes ("G League - Two-Way") stay. */
+const officialReasonText = (r: string | null | undefined) => {
+  const t = (r ?? '').replace(/^Injury\/Illness\s*-\s*/i, '').trim()
+  return t ? ` (${clip(t, 80)})` : ''
+}
+
+const minutesBetween = (a: number, b: number) => Math.round(Math.abs(a - b) / 60_000)
+
+const sameTeam = (a: string | null | undefined, b: string | null | undefined) => !a || !b || a === b
+
+/** The subject's changes on the report, oldest first. Matched by name, and by team when both sides have one. */
+function ownChanges(official: KalshiOfficialReport, subjectNorm: string, team: string | null): KalshiOfficialChange[] {
+  return official.changes
+    .filter((c) => normName(c.player) === subjectNorm && sameTeam(c.team, team))
+    .sort((a, b) => Date.parse(a.reportAt) - Date.parse(b.reportAt))
+}
+
+const ownListing = (official: KalshiOfficialReport, subjectNorm: string, team: string | null) =>
+  official.latest.find((l) => normName(l.player) === subjectNorm && sameTeam(l.team, team))
+
+/** True when the report loaded and read something. A failed or empty read says nothing about anyone. */
+const officialLoaded = (o: KalshiOfficialReport | null | undefined): o is KalshiOfficialReport => o != null && o.reportsRead > 0
+
+/**
+ * Whether "he is on no report" can be said. Not when most slots could not be read, and not while his team had not filed
+ * yet (a team's players appear all at once when it files, which can be after the move).
+ */
+function absenceKnown(official: KalshiOfficialReport, team: string | null, ts: number): boolean {
+  const attempted = official.reportsRead + official.missing + (official.failed ?? 0)
+  if (official.reportsRead * 2 < attempted) return false
+  if (team && official.notSubmitted.includes(team)) return false
+  if (team && official.changes.some((c) => c.team === team && c.firstFiling && Date.parse(c.reportAt) > ts)) return false
+  return true
+}
+
+function onReport(official: KalshiOfficialReport, subjectNorm: string, team: string | null): boolean {
+  return ownChanges(official, subjectNorm, team).length > 0 || ownListing(official, subjectNorm, team) != null
+}
+
+/** His status on the report at time `ts`, and since when; null when it can't be known (the first report read came later) or he wasn't listed. */
+function standingAt(
+  official: KalshiOfficialReport,
+  subjectNorm: string,
+  team: string | null,
+  ts: number,
+): { status: string; reason: string | null; since: number } | null {
+  if (!official.firstReportAt) return null
+  const first = Date.parse(official.firstReportAt)
+  if (!Number.isFinite(first) || first > ts) return null
+  const changes = ownChanges(official, subjectNorm, team)
+  const before = changes.filter((c) => Date.parse(c.reportAt) <= ts)
+  if (before.length > 0) {
+    const c = before[before.length - 1]
+    return c.to == null ? null : { status: c.to, reason: c.reason, since: Date.parse(c.reportAt) }
+  }
+  if (changes.length > 0) {
+    // No change yet by the move: his status was what the first later change moved him from.
+    const c = changes[0]
+    return c.from == null ? null : { status: c.from, reason: c.fromReason, since: first }
+  }
+  const l = ownListing(official, subjectNorm, team)
+  return l ? { status: l.status, reason: l.reason, since: Math.max(first, Date.parse(l.since) || first) } : null
+}
+
+function officialHistory(official: KalshiOfficialReport, subjectNorm: string, team: string | null): string | null {
+  const changes = ownChanges(official, subjectNorm, team)
+  if (changes.length === 0) {
+    const l = ownListing(official, subjectNorm, team)
+    if (!l || !official.firstReportAt) return null
+    return `${clockET(Math.max(Date.parse(official.firstReportAt), Date.parse(l.since) || 0))} ${l.status}`
+  }
+  const parts: string[] = []
+  if (changes[0].from != null && official.firstReportAt) parts.push(`${clockET(Date.parse(official.firstReportAt))} ${changes[0].from}`)
+  for (const c of changes) parts.push(`${clockET(Date.parse(c.reportAt))} ${c.to ?? 'off the report'}`)
+  return parts.join(' → ')
+}
+
+type ReasonArgs = {
   event: KalshiNews
   context: KalshiContext | null
   report: KalshiReport | null
   others: OtherEvent[]
-}): Reason {
+  /** The NBA's official injury reports for this event's night; null while loading, failed or for another night. */
+  official?: KalshiOfficialReport | null
+}
+
+/** One reason line per event, first match wins: the NBA's own report, ESPN injury, ESPN headline, after tip-off, price direction, nothing. */
+export function reasonFor(args: ReasonArgs): Reason {
+  const r = reasonCore(args)
+  const o = args.official
+  const subjectNorm = normName(subjectOf(args.event))
+  if (!officialLoaded(o) || !subjectNorm) return r
+  const team = args.event.team || null
+  // The report loaded and he is on none of it: real negative evidence, so the two weakest lines (the price guess and
+  // "nothing") say so. A line from a real source (ESPN, tip-off) is left alone.
+  const absent = (r.kind === 'price' || r.kind === 'none') && absenceKnown(o, team, Date.parse(args.event.ts)) && !onReport(o, subjectNorm, team)
+  const h = officialHistory(o, subjectNorm, team)
+  return { ...r, ...(absent ? { text: `${r.text} Not on the NBA injury report.` } : {}), ...(h ? { officialHistory: h } : {}) }
+}
+
+function reasonCore(args: ReasonArgs): Reason {
   const { event, context, report, others } = args
+  const official = officialLoaded(args.official) ? args.official : null
   const subject = subjectOf(event)
   const subjectNorm = normName(subject)
   const ts = Date.parse(event.ts)
+
+  const team = event.team || null
+  const dir0 = eventDirection(event, report)
+  const v0 = dir0 ? verdict(dir0) : null
+
+  if (official && subjectNorm) {
+    // 0a. His own status change on the NBA's report near the move. The report time is the slot's label: it can reach the
+    // site a few minutes later, so this says "in the 7:00 PM report", never "posted at 7:00".
+    const near = ownChanges(official, subjectNorm, team)
+      .filter((c) => {
+        const at = Date.parse(c.reportAt)
+        return at >= ts - OFFICIAL_BEFORE_MS && at <= ts + OFFICIAL_AFTER_MS
+      })
+      // A real change outranks a team's routine first filing; then the nearest to the move.
+      .sort(
+        (a, b) =>
+          Number(a.firstFiling) - Number(b.firstFiling) || Math.abs(Date.parse(a.reportAt) - ts) - Math.abs(Date.parse(b.reportAt) - ts),
+      )[0]
+    if (near?.firstFiling && near.to != null) {
+      // Not news: this is how his team's first report of the night listed him. Worded as a standing status.
+      return {
+        kind: 'official',
+        text: `Official report: ${near.to}${officialReasonText(near.reason)}, from the team's first filing at ${clockET(Date.parse(near.reportAt))}.`,
+        tag: 'NBA report',
+      }
+    }
+    if (near) {
+      const at = Date.parse(near.reportAt)
+      let text =
+        near.to == null
+          ? 'Official report: Dropped off the report'
+          : near.from == null
+            ? `Official report: Added as ${near.to}${officialReasonText(near.reason)}`
+            : `Official report: ${near.from} → ${near.to}${officialReasonText(near.reason)}`
+      const m = minutesBetween(at, ts)
+      const when = at > ts ? `${Math.max(1, m)} min after Kalshi moved` : m === 0 ? 'the minute Kalshi moved' : `${m} min before Kalshi moved`
+      text += ` · first in the ${clockET(at)} report, ${when}.`
+      return { kind: 'official', text, tag: 'NBA report' }
+    }
+
+    // 0b. No change near the move, but he was listed on the last report at or before it.
+    const st = standingAt(official, subjectNorm, team, ts)
+    if (st && st.status !== 'Available') {
+      return {
+        kind: 'official',
+        text: `Official report: ${st.status}${officialReasonText(st.reason)}, listed since ${clockET(st.since)}.`,
+        tag: 'NBA report',
+      }
+    }
+
+    // 0c. No listing of his own (or only "Available"), his props rose or widened, and a teammate was ruled out nearby.
+    if ((!st || st.status === 'Available') && (v0 === 'up' || v0 === 'widened')) {
+      const mate = official.changes
+        .filter((c) => {
+          if (!c.team || c.team !== team || normName(c.player) === subjectNorm || c.firstFiling) return false
+          if (c.to !== 'Out' && c.to !== 'Doubtful') return false
+          if (c.from === 'Out' || c.from === 'Doubtful') return false
+          const at = Date.parse(c.reportAt)
+          return at >= ts - OFFICIAL_BEFORE_MS && at <= ts + OFFICIAL_AFTER_MS
+        })
+        // Nearest the move, then the worse status (Out before Doubtful).
+        .sort(
+          (a, b) =>
+            Math.abs(Date.parse(a.reportAt) - ts) - Math.abs(Date.parse(b.reportAt) - ts) || Number(b.to === 'Out') - Number(a.to === 'Out'),
+        )[0]
+      if (mate) {
+        const went = mate.from == null ? `was added as ${mate.to}` : `went ${mate.from} → ${mate.to}`
+        return {
+          kind: 'official',
+          text: `Likely more minutes: ${mate.player} ${went} in the ${clockET(Date.parse(mate.reportAt))} report.`,
+          tag: 'NBA report',
+        }
+      }
+    }
+  }
 
   if (subjectNorm) {
     // 1. ESPN's injury list is "now", not "then", so an entry counts only when its own posted time is near the move:
@@ -184,10 +374,14 @@ export function reasonFor(args: {
     // 2. An ESPN headline naming him, published near the move.
     const last = subjectNorm.split(' ').slice(-1)[0]
     const lastRe = last ? new RegExp(`\\b${last.replace(/[^a-z0-9]/g, '')}\\s*\\(`, 'i') : null
+    const hlGame = context && context.date === nightKey(event.ts) ? gameFor(event.team, context.games) : null
+    const hlTip = hlGame ? Date.parse(hlGame.tip) : NaN
     const hl = context?.headlines?.find((h) => {
       if (!h.published) return false
       const p = Date.parse(h.published)
-      if (!Number.isFinite(p) || p < ts - 2 * 3600_000 || p > ts + 6 * 3600_000) return false
+      if (!Number.isFinite(p) || p < ts - HEADLINE_BEFORE_MS || p > ts + HEADLINE_AFTER_MS) return false
+      // A recap of the game he is about to play (or just played) is not why his props moved before it.
+      if (Number.isFinite(hlTip) && p > hlTip + HEADLINE_AFTER_TIP_MS) return false
       const raw = `${h.headline} ${h.description ?? ''}`
       return normName(raw).includes(subjectNorm) || (lastRe != null && lastRe.test(raw))
     })
@@ -202,8 +396,8 @@ export function reasonFor(args: {
   }
 
   // 4. Which way his prices went.
-  const dir = eventDirection(event, report)
-  const v = dir ? verdict(dir) : null
+  const dir = dir0
+  const v = v0
   if (dir && v) {
     const moved = dir.down + dir.up + dir.widened + dir.pulled
     if (v === 'widened') {
@@ -380,6 +574,7 @@ export type Fact = { k: string; v: string; neg?: boolean }
 export function eventFacts(n: KalshiNews, v: EventView | undefined, reason: Reason, game: KalshiContextGame | null): Fact[] {
   const facts: Fact[] = [{ k: 'Event', v: `${subjectOf(n) ?? 'Team news'} · ${n.team} · ${clock(n.ts)}` }]
   facts.push({ k: 'Likely reason', v: reason.tag ? `${reason.text} (${reason.tag})` : reason.text })
+  if (reason.officialHistory) facts.push({ k: 'NBA report', v: reason.officialHistory })
   const r = v?.report
   if (r) {
     const s = r.summary
