@@ -57,6 +57,10 @@ const row = (label: string, pre: [number | null, number | null], post: [number |
   edgeEstimate: null,
   feeEstimate: null,
   problem: null,
+  entries: [],
+  exitAfterSeconds: null,
+  exitBid: null,
+  exitAsk: null,
 })
 
 const report = (n: KalshiNews, rows: KalshiMarketRow[]): KalshiReport => ({

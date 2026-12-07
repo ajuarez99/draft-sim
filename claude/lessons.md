@@ -1364,3 +1364,12 @@ vertically centred on its row, so a row's text sits above AND below its player l
 external layout, run it over many real samples, diff against an independent reader, and assert invariants (every
 reason starts with a known category; every team is one of its matchup's two). Commit the PDFs that showed the bug as
 fixtures (claude/kalshi-official-report-code-review.md B2).
+
+## 73. An empty quote in a P&L is usually a loss, not an unknown
+
+The Kalshi what-if bets first dropped any line with no bid at the window's end from the "sold" total, so an event's
+losing lines vanished and a −$33 event showed +$17 in green. Kalshi's 0¢ bid / 100¢ ask placeholders are mapped to
+null, and null read as "can't tell", but an empty sell side usually means the position is worth little. Never leave
+those rows out of a P&L: value them (here, the line is held to settlement) and count them. Same review: a list in a
+GET query string hits Tomcat's 8 KB header limit at about 200 Kalshi tickers, a limit only real data volumes show
+(claude/kalshi-what-if-bets-code-review.md CR-01, CR-02, 2026-12-07).

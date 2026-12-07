@@ -9,6 +9,7 @@ import {
   getKalshiNews,
   getKalshiOfficialReport,
   getKalshiReport,
+  getKalshiSettlements,
   getKalshiStatus,
   logKalshiNews,
   setKalshiDetector,
@@ -20,8 +21,10 @@ import {
   type KalshiNews,
   type KalshiOfficialReport,
   type KalshiReport,
+  type KalshiSettlement,
   type KalshiStatus,
 } from '../api'
+import { REACTIONS, eventBet, nightBets, reactionText, type EventBet } from '../kalshiBets'
 import { AdminTokenRequiredError } from '../apiError'
 import { readToken, writeToken } from '../adminToken'
 import {
@@ -43,8 +46,8 @@ import {
  * the gate. Read-only against Kalshi: it logs news times and measures how long NBA player props kept their pre-news
  * quote and how much traded at it. It never places an order.
  *
- * Layout: a status strip (the two watchers), then the logged news as the page proper (totals, one row per event, the
- * report opening inside its row), then the caveats folded away.
+ * Layout: the what-if bet answer for one night first (the question the page exists for), then the logged news (one row
+ * per event with its bet, the report opening inside its row), then the two watchers, then the caveats folded away.
  */
 
 const SERIES_NAME: Record<string, string> = {
@@ -97,6 +100,9 @@ function errorText(e: unknown): string {
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+/** Money with an explicit sign, so a win reads as a win: "+$12.40", "−$3.10". */
+const signed = (v: number) => (v > 0.004 ? `+${money(v)}` : money(v))
 
 /** "5919" -> "about 99 min"; small offsets stay in seconds. */
 const offsetText = (secs: number) => {
@@ -688,7 +694,119 @@ function ReasonLine({ reason }: { reason: Reason }) {
   )
 }
 
-function ReportView({ report, token, reason }: { report: KalshiReport; token: string; reason: Reason }) {
+function BetTable({ bet, report, stake, reaction }: { bet: EventBet; report: KalshiReport; stake: number; reaction: number }) {
+  if (bet.skipped) return <p className="muted small kx-bet-none">{`No bet: ${bet.skipped}.`}</p>
+  if (!bet.side) {
+    return (
+      <p className="muted small kx-bet-none">
+        No bet: the markets that moved didn&rsquo;t agree on a direction ({bet.up} up, {bet.down} down), so the news didn&rsquo;t point
+        one way.
+      </p>
+    )
+  }
+  const side = bet.side.toUpperCase()
+  return (
+    <div className="kx-bet">
+      <h4 className="kx-group">
+        {`Your ${money(stake)} bet: ${side} on ${plural(bet.lines.length, 'line', 'lines')}, ${reactionText(reaction)} after the news`}
+      </h4>
+      {(bet.noOffer > 0 || bet.noEntry > 0) && (
+        <p className="muted small">
+          {bet.noOffer > 0 && `${plural(bet.noOffer, 'line', 'lines')} had nothing to buy at that moment. `}
+          {bet.noEntry > 0 &&
+            (reaction > report.windowMinutes * 60
+              ? `The report's ${report.windowMinutes} min window ends before ${reactionText(reaction)}, so ${plural(bet.noEntry, 'line has', 'lines have')} no price then. `
+              : `${plural(bet.noEntry, 'line has', 'lines have')} no price for that moment yet. `)}
+        </p>
+      )}
+      {bet.lines.length > 0 && (
+        <div className="kx-scroll">
+          <table className="us-table kx-table kx-bet-table">
+            <thead>
+              <tr>
+                <th scope="col">Line</th>
+                <th scope="col" className="us-num">Paid</th>
+                <th scope="col" className="us-num">{`Sold ${report.windowMinutes} min after`}</th>
+                <th scope="col" className="us-num">Settled</th>
+              </tr>
+            </thead>
+            <tbody>
+              {bet.lines.map((l) => (
+                <tr key={l.ticker}>
+                  <th scope="row">
+                    {l.label} <span className="muted small">{seriesName(l.series)}</span>
+                  </th>
+                  <td className="us-num mono">
+                    {`${money(l.stake)} at ${cents(l.price)}`}
+                    <span className="kx-sub">{`${qty(l.contracts)} ${side}${l.exact ? '' : ', worst price that minute'}`}</span>
+                  </td>
+                  <td className="us-num mono">
+                    {l.soldPnl == null && l.rode && l.exitPnl != null ? (
+                      <>
+                        <span className={l.exitPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.exitPnl)}</span>
+                        <span className="kx-sub">nothing to sell into, so held</span>
+                      </>
+                    ) : l.soldPnl == null ? (
+                      <span className="muted">{report.windowClosed ? 'nothing to sell into; not settled yet' : 'window still open'}</span>
+                    ) : (
+                      <>
+                        <span className={l.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.soldPnl)}</span>
+                        <span className="kx-sub">{`sold at ${cents(l.soldAt)}`}</span>
+                      </>
+                    )}
+                  </td>
+                  <td className="us-num mono">
+                    {l.heldPnl == null ? (
+                      <span className="muted">not settled yet</span>
+                    ) : (
+                      <>
+                        <span className={l.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.heldPnl)}</span>
+                        <span className="kx-sub">
+                          {l.result === 'scalar' ? `didn't play: paid a fair ${cents(l.settledAt)}` : `paid ${cents(l.settledAt)}`}
+                        </span>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row">Total</th>
+                <td className="us-num mono">{money(bet.staked)}</td>
+                <td className="us-num mono">
+                  {bet.soldPnl == null ? '–' : <span className={bet.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(bet.soldPnl)}</span>}
+                  {bet.soldPnl != null && bet.linesSold < bet.lines.length && <span className="kx-sub">{`${bet.linesSold} of ${bet.lines.length} lines`}</span>}
+                  {bet.linesRode > 0 && <span className="kx-sub">{`${plural(bet.linesRode, 'line', 'lines')} held: nothing to sell into`}</span>}
+                </td>
+                <td className="us-num mono">
+                  {bet.heldPnl == null ? '–' : <span className={bet.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(bet.heldPnl)}</span>}
+                  {bet.heldPnl != null && bet.linesSettled < bet.lines.length && <span className="kx-sub">{`${bet.linesSettled} of ${bet.lines.length} settled`}</span>}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReportView({
+  report,
+  token,
+  reason,
+  bet,
+  stake,
+  reaction,
+}: {
+  report: KalshiReport
+  token: string
+  reason: Reason
+  bet: EventBet | null
+  stake: number
+  reaction: number
+}) {
   const s = report.summary
   const [picked, setPicked] = useState<string | null>(null)
   const chartRef = useRef<HTMLDivElement>(null)
@@ -707,6 +825,8 @@ function ReportView({ report, token, reason }: { report: KalshiReport; token: st
   return (
     <div className="kx-report">
       <ReasonLine reason={reason} />
+      {bet && <BetTable bet={bet} report={report} stake={stake} reaction={reaction} />}
+      <h4 className="kx-group">How the prices moved</h4>
       <p className="muted small kx-report-line">
         {`Built ${clock(report.builtAt)}${report.windowClosed ? '' : ', while the window was still open'}.`}
         {report.news.source === 'auto' &&
@@ -789,10 +909,10 @@ function Chevron() {
   )
 }
 
-function Mini({ value, label, neg }: { value: string; label: string; neg?: boolean }) {
+function Mini({ value, label, neg, pos }: { value: string; label: string; neg?: boolean; pos?: boolean }) {
   return (
     <div className="kx-mini">
-      <span className={`kx-mini-v mono${neg ? ' is-neg' : ''}`}>{value}</span>
+      <span className={`kx-mini-v mono${neg ? ' is-neg' : pos ? ' is-pos' : ''}`}>{value}</span>
       <span className="kx-mini-l">{label}</span>
     </div>
   )
@@ -807,6 +927,9 @@ function EventRow({
   reason,
   hot,
   token,
+  bet,
+  stake,
+  reaction,
   onHover,
   onToggle,
   onAnalyze,
@@ -821,6 +944,9 @@ function EventRow({
   /** The timeline dot for this event is under the pointer. */
   hot: boolean
   token: string
+  bet: EventBet | null
+  stake: number
+  reaction: number
   onHover: (hovering: boolean) => void
   onToggle: () => void
   onAnalyze: () => void
@@ -834,7 +960,6 @@ function EventRow({
   const reportId = `kx-report-${item.id}`
   const s = report?.summary
   const current = report ? isCurrent(report, settings) : true
-  const net = s ? s.edgeEstimate - s.feeEstimate : 0
   return (
     <li
       id={`kx-event-${item.id}`}
@@ -866,10 +991,20 @@ function EventRow({
             </span>
           ) : report && s ? (
             <>
-              <Mini value={`${s.marketsMoved} of ${s.marketsWithQuote}`} label="moved" />
-              <Mini value={s.medianDelayHighSeconds == null ? '–' : `≤ ${s.medianDelayHighSeconds} s`} label="median held" />
-              <Mini value={qty(s.staleContracts)} label="at old price" />
-              <Mini value={money(net)} label="after fees" neg={net < 0} />
+              <Mini value={bet?.side ? `Bet ${bet.side.toUpperCase()}` : 'No bet'} label={bet?.side ? `${plural(bet.lines.length, 'line', 'lines')}` : bet?.skipped ? 'skipped' : 'no clear side'} />
+              <Mini
+                value={bet?.soldPnl == null ? '–' : signed(bet.soldPnl)}
+                label={`sold ${report.windowMinutes} min after`}
+                neg={(bet?.soldPnl ?? 0) < 0}
+                pos={(bet?.soldPnl ?? 0) > 0}
+              />
+              <Mini
+                value={bet?.heldPnl == null ? (bet?.side ? 'pending' : '–') : signed(bet.heldPnl)}
+                label={bet?.heldPnl != null && bet.linesSettled < bet.lines.length ? `held, ${bet.linesSettled} of ${bet.lines.length} settled` : 'held to the end'}
+                neg={(bet?.heldPnl ?? 0) < 0}
+                pos={(bet?.heldPnl ?? 0) > 0}
+              />
+              <Mini value={`${s.marketsMoved} of ${s.marketsWithQuote}`} label="lines moved" />
             </>
           ) : (
             !error && <span className="muted small">Not analyzed yet</span>
@@ -918,7 +1053,7 @@ function EventRow({
             </p>
           )}
           {error && <div className="error">{error}</div>}
-          {report && <ReportView report={report} token={token} reason={reason} />}
+          {report && <ReportView report={report} token={token} reason={reason} bet={bet} stake={stake} reaction={reaction} />}
         </div>
       )}
     </li>
@@ -945,6 +1080,11 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const [officialError, setOfficialError] = useState<string | null>(null)
   const [hotId, setHotId] = useState<number | null>(null)
   const [rowHoverId, setRowHoverId] = useState<number | null>(null)
+  const [stakeText, setStakeText] = useState('100')
+  const stake = Math.min(100000, Math.max(0, Number(stakeText) || 0))
+  const [reaction, setReaction] = useState<number>(60)
+  const [settlements, setSettlements] = useState<Record<string, KalshiSettlement>>({})
+  const [settleError, setSettleError] = useState<string | null>(null)
   const seenMaxId = useRef(news.reduce((m, n) => Math.max(m, n.id), 0))
   const run = useRef(0)
   const seqs = useRef<Record<number, number>>({})
@@ -1019,6 +1159,43 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     const ctls = aborts.current
     return () => Object.values(ctls).forEach((c) => c.abort())
   }, [])
+
+  // How each analyzed line settled, for the bets held to the end. A finalized market never changes, so only the rest are
+  // asked again (when a new report arrives, and with tonight's 30 s refresh).
+  const unsettled = [
+    ...new Set(
+      nightNews.flatMap((n) => {
+        const r = reports[n.id]?.report
+        return r && r.windowClosed ? r.rows.filter((x) => !x.problem && (x.preBid != null || x.preAsk != null)).map((x) => x.ticker) : []
+      }),
+    ),
+  ]
+    .filter((t) => settlements[t]?.status !== 'finalized')
+    .sort()
+  const unsettledKey = unsettled.join(',')
+  useEffect(() => {
+    // Wait out a "Work it out" run: each finished report would otherwise re-ask for every unsettled line (CR-04).
+    if (!unsettledKey || busy) return
+    const ctl = new AbortController()
+    const tickers = unsettledKey.split(',')
+    const batches: string[][] = []
+    // 100 per call: 200 Kalshi tickers is ~7.6 KB of URL, too close to Tomcat's 8 KB header limit (measured 2026-12-07).
+    for (let i = 0; i < tickers.length; i += 100) batches.push(tickers.slice(i, i + 100))
+    Promise.all(batches.map((b) => getKalshiSettlements(token, b, ctl.signal)))
+      .then((lists) => {
+        setSettleError(null)
+        setSettlements((prev) => {
+          const next = { ...prev }
+          for (const s of lists.flat()) next[s.ticker] = s
+          return next
+        })
+      })
+      .catch((e) => {
+        if (!ctl.signal.aborted) setSettleError(errorText(e))
+      })
+    return () => ctl.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- contextRefresh re-asks tonight's unsettled lines every 30 s
+  }, [token, unsettledKey, contextRefresh, busy])
 
   const patch = useCallback((id: number, p: Partial<Entry>) => {
     setReports((r) => {
@@ -1134,6 +1311,31 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   )
   const totalNet = sum.edge - sum.fee
 
+  // The what-if bets, one per analyzed event.
+  // No player named: the report covers the whole team, and a star's absence moves teammates the other way, so one side
+  // on every line would be wrong (CR-03). The same player again while his earlier bet's window is open: the same markets
+  // would be bet twice and one outcome counted twice (CR-05).
+  const skipReason = (n: KalshiNews, r: KalshiReport): string | null => {
+    const who = subjectOf(n)
+    if (!who) return 'no player named, so no side to take'
+    const t = Date.parse(n.ts)
+    const earlier = nightNews.find(
+      (o) => o.id !== n.id && subjectOf(o) === who && Date.parse(o.ts) < t && t - Date.parse(o.ts) < r.windowMinutes * 60_000,
+    )
+    return earlier ? `${who}'s bet from ${clock(earlier.ts)} is still open` : null
+  }
+  const bets: Record<number, EventBet> = {}
+  for (const n of nightNews) {
+    const r = reports[n.id]?.report
+    if (r) bets[n.id] = eventBet(r, settlements, { stake, reactionSeconds: reaction, feeRate: status.takerFeeRate, skip: skipReason(n, r) })
+  }
+  const night$ = nightBets(Object.values(bets))
+  const windowMin = analysed[0]?.windowMinutes ?? settings.windowMinutes
+  const mixedWindows = analysed.some((r) => r.windowMinutes !== windowMin)
+  const scalarLines = Object.values(bets).reduce((a, b) => a + b.linesScalar, 0)
+  const rodeLines = Object.values(bets).reduce((a, b) => a + b.linesRode, 0)
+  const autoEvents = nightNews.filter((n) => n.source === 'auto' && bets[n.id]?.side).length
+
   // What the timeline and each row show for an event: its report state, and the one reason line.
   const ctx = context && context.date === night ? context : null
   const views: Record<number, EventView> = {}
@@ -1169,7 +1371,151 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   })
 
   const thr = Math.round(settings.threshold * 100)
+  const runButton = (
+    <div className="kx-run">
+      <button type="button" className="kx-primary" onClick={analyseAll} disabled={busy || nightEvents === 0}>
+        {busy ? 'Working it out…' : analysed.length === 0 ? 'Work it out for this night' : `Work out all ${nightEvents} events`}
+      </button>
+      {busy && (
+        <span className="kx-progress-wrap">
+          <span className="progress" role="progressbar" aria-label="Analyzing events" aria-valuemin={0} aria-valuemax={runTotal} aria-valuenow={Math.min(done, runTotal)}>
+            <span className="progress-bar" style={{ display: 'block', width: `${runTotal ? (Math.min(done, runTotal) / runTotal) * 100 : 0}%` }} />
+          </span>
+          <span className="muted small mono">{`${Math.min(done, runTotal)} of ${runTotal}`}</span>
+        </span>
+      )}
+    </div>
+  )
   return (
+    <>
+    <section className="panel kx-bets" aria-labelledby="kx-bets-h">
+      <div className="panel-head">
+        <h2 id="kx-bets-h">If we&rsquo;d bet on the news</h2>
+        {nights.length > 0 && night && (
+          <label className="kx-field kx-night">
+            Night
+            <select value={night} onChange={(e) => setPickedNight(e.target.value)}>
+              {nights.map((k, i) => (
+                <option key={k} value={k}>
+                  {`${nightLabel(k)} · ${plural(nightCounts.get(k) ?? 0, 'event', 'events')}${capped && i === nights.length - 1 ? ' (may be incomplete)' : ''}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      <div className="kx-bet-controls">
+        <label className="kx-field">
+          Bet
+          <span className="kx-dollar">
+            $
+            <input
+              type="number"
+              min={1}
+              max={100000}
+              value={stakeText}
+              onChange={(e) => setStakeText(e.target.value)}
+              aria-label="Dollars per news event"
+            />
+          </span>
+          on each news event,
+        </label>
+        <div className="segmented sm" role="group" aria-label="How long after the news the bet goes in">
+          {REACTIONS.map((r) => (
+            <button key={r} type="button" className={`segment${reaction === r ? ' on' : ''}`} aria-pressed={reaction === r} onClick={() => setReaction(r)}>
+              {r < 60 ? `${r} s` : `${r / 60} min`}
+            </button>
+          ))}
+        </div>
+        <span className="muted small">after it broke</span>
+      </div>
+
+      {nightEvents === 0 ? (
+        <p className="muted small">No news logged for this night.</p>
+      ) : analysed.length === 0 ? (
+        <>
+          <p className="kx-bet-lede">
+            {`${plural(nightEvents, 'news event', 'news events')} on ${nightLabelText}. Work it out to see what betting ${money(stake)} on each, ${reactionText(reaction)} after it broke, would have made.`}
+          </p>
+          {runButton}
+        </>
+      ) : night$.bets === 0 ? (
+        <>
+          <p className="kx-bet-lede">{`None of the ${plural(analysed.length, 'analyzed event', 'analyzed events')} pointed one way clearly enough to bet.`}</p>
+          {analysed.length < nightEvents && runButton}
+        </>
+      ) : (
+        <>
+          <div className="kx-bet-answer">
+            <div className="kx-bet-big">
+              <div className={`us-big mono ${night$.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}`}>{night$.soldEvents ? signed(night$.soldPnl) : '–'}</div>
+              <div className="kx-bet-label">{`if we sold ${windowMin} minutes later${mixedWindows ? ' (some ran with another window)' : ''}`}</div>
+              <div className="muted small">{night$.soldEvents ? `won ${night$.soldWins} of ${plural(night$.soldEvents, 'bet', 'bets')}` : 'waiting on open windows or settlements'}
+                {rodeLines > 0 && `; ${plural(rodeLines, 'line', 'lines')} had nothing to sell into, so held`}</div>
+            </div>
+            <div className="kx-bet-big">
+              <div className={`us-big mono ${night$.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}`}>{night$.heldEvents ? signed(night$.heldPnl) : '–'}</div>
+              <div className="kx-bet-label">if we held until Kalshi settled</div>
+              <div className="muted small">
+                {night$.heldEvents ? `won ${night$.heldWins} of ${plural(night$.heldEvents, 'bet', 'bets')}` : 'nothing settled yet'}
+                {night$.heldPending > 0 && `, ${night$.heldPending} still waiting`}
+              </div>
+            </div>
+            <div className="kx-bet-big">
+              <div className="us-big mono">{money(night$.staked)}</div>
+              <div className="kx-bet-label">{`staked on ${plural(night$.bets, 'bet', 'bets')}`}</div>
+              <div className="muted small">
+                {`${analysed.length} of ${nightEvents} events worked out`}
+                {night$.noSide > 0 && `, ${night$.noSide} with no clear side`}
+                {night$.skipped > 0 && `, ${night$.skipped} skipped (no player named, or a repeat while the first bet was open)`}
+              </div>
+            </div>
+          </div>
+          <p className="kx-bet-lede">
+            {`Each bet: ${money(stake)} split across the player's lines, ${reactionText(reaction)} after the news, on the side the prices then moved toward.`}
+          </p>
+          {scalarLines > 0 && (
+            <p className="kx-warn small">
+              {`${plural(scalarLines, 'line', 'lines')} settled at a "fair price" because the player didn't play. That is Kalshi's rule, so a bet on "he's out" only pays if you sell before the game.`}
+            </p>
+          )}
+          {autoEvents > 0 && (
+            <p className="muted small">
+              {`${plural(autoEvents, 'bet is', 'bets are')} on automatic events, which have no tweet time: the clock starts at the first price move. You'd only be that quick if you saw the news before the market moved.`}
+            </p>
+          )}
+          {settleError && <p className="kx-warn small">{`Couldn't read Kalshi's settlements: ${settleError}`}</p>}
+          {analysed.length < nightEvents && runButton}
+        </>
+      )}
+      <details className="kx-more">
+        <summary>How the bet is worked out</summary>
+        <ul>
+          <li>
+            Side: the way the player&rsquo;s markets moved after the news. Prices fell, so the bet is NO on every line; prices rose,
+            YES. That stands in for reading the news yourself. If the moves disagree, there is no bet.
+          </li>
+          <li>
+            Lines: every one of the event&rsquo;s markets that had a price before the news, not only the ones that later moved, since you
+            couldn&rsquo;t have known which would.
+          </li>
+          <li>
+            Price: what you would have paid at that moment. Without the poller that comes from 1-minute candles, so it is the worst
+            price in that minute; with the poller it is exact.
+          </li>
+          <li>
+            It assumes your whole stake filled at that price. Kalshi&rsquo;s candles don&rsquo;t say how much was on offer, so a big stake
+            may not have filled.
+          </li>
+          <li>
+            Fees: {status.takerFeeRate} × p × (1 − p) per contract, on the buy and on the sale, rounded up to the cent. That rate has
+            not been checked against Kalshi&rsquo;s fee page. No fee at settlement.
+          </li>
+          <li>Contracts can be fractional here; a real order is whole contracts.</li>
+        </ul>
+      </details>
+    </section>
+
     <section className="panel kx-list" aria-labelledby="kx-news-h">
       <div className="panel-head">
         <h2 id="kx-news-h" ref={headRef} tabIndex={-1}>
@@ -1183,19 +1529,6 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         </span>
       </div>
       {logOpen && <LogNews token={token} onLogged={onChange} />}
-
-      {nights.length > 0 && night && (
-        <label className="kx-field kx-night">
-          Night
-          <select value={night} onChange={(e) => setPickedNight(e.target.value)}>
-            {nights.map((k, i) => (
-              <option key={k} value={k}>
-                {`${nightLabel(k)} · ${plural(nightCounts.get(k) ?? 0, 'event', 'events')}${capped && i === nights.length - 1 ? ' (may be incomplete)' : ''}`}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
 
       {night && nightNews.length > 0 && (
         <KalshiTimeline
@@ -1221,7 +1554,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
       {analysed.length > 0 && (
         <div className="kx-totals-wrap">
           <h3>
-            {`Across ${plural(analysed.length, 'analyzed event', 'analyzed events')}, ${nightLabelText}`}
+            {`How long the old prices held, across ${plural(analysed.length, 'analyzed event', 'analyzed events')}`}
             {sum.openWin > 0 && ` (${sum.openWin} still open)`}
             {sum.older > 0 && ` (${sum.older} more ran with older settings)`}
           </h3>
@@ -1285,20 +1618,6 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         </div>
       </details>
 
-      <div className="kx-run">
-        <button type="button" className="kx-primary" onClick={analyseAll} disabled={busy || nightEvents === 0}>
-          {busy ? 'Analyzing…' : 'Analyze this night'}
-        </button>
-        {busy && (
-          <span className="kx-progress-wrap">
-            <span className="progress" role="progressbar" aria-label="Analyzing events" aria-valuemin={0} aria-valuemax={runTotal} aria-valuenow={Math.min(done, runTotal)}>
-              <span className="progress-bar" style={{ display: 'block', width: `${runTotal ? (Math.min(done, runTotal) / runTotal) * 100 : 0}%` }} />
-            </span>
-            <span className="muted small mono">{`${Math.min(done, runTotal)} of ${runTotal}`}</span>
-          </span>
-        )}
-      </div>
-
       {news.length === 0 ? (
         <p className="us-empty muted small">Nothing logged yet. When a beat writer posts injury or lineup news, log it above.</p>
       ) : (
@@ -1317,6 +1636,9 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
                   reason={reasons[n.id]}
                   hot={hotId === n.id}
                   token={token}
+                  bet={bets[n.id] ?? null}
+                  stake={stake}
+                  reaction={reaction}
                   onHover={(on) => setRowHoverId(on ? n.id : null)}
                   onToggle={() => toggle(n.id)}
                   onAnalyze={() => analyseOne(n.id)}
@@ -1328,6 +1650,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         ))
       )}
     </section>
+    </>
   )
 }
 
@@ -1388,8 +1711,8 @@ export default function AdminKalshi() {
   const header: ReactNode = (
     <PageHeader
       eyebrow="Admin"
-      title="Kalshi stale props"
-      sub="How long NBA player props keep their old price after injury news, and how much trades at it."
+      title="Kalshi: betting on the news"
+      sub="If we bet NBA player props right after injury news broke, would we have made money?"
     />
   )
 
@@ -1418,11 +1741,11 @@ export default function AdminKalshi() {
       {!status && !error && <p className="muted">Loading&hellip;</p>}
       {status && news && (
         <>
+          <NewsList token={token} news={news} status={status} onChange={() => void load(token)} />
           <section className="panel kx-status" aria-label="Watchers">
             <Detector token={token} status={status} onChange={() => void load(token)} />
             <Poller token={token} status={status} onChange={() => void load(token)} />
           </section>
-          <NewsList token={token} news={news} status={status} onChange={() => void load(token)} />
           <Caveats status={status} />
         </>
       )}

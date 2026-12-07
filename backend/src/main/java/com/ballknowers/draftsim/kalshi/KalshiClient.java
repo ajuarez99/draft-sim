@@ -152,6 +152,41 @@ public class KalshiClient {
         return result;
     }
 
+    /**
+     * How a market ended. {@code value}: what one YES contract paid, in dollars (0..1); null until it has settled.
+     * {@code result} is Kalshi's "yes", "no", or "scalar" (a player who never played settles "to a fair price" per the
+     * market's rules, checked on the live API 2026-12-07), blank before settlement.
+     */
+    public record Settlement(String ticker, String status, String result, BigDecimal value) {
+        public boolean finalized() {
+            return "finalized".equals(status) && value != null;
+        }
+    }
+
+    /** Settlement state for these markets, any status, in batches of {@link #SETTLEMENT_BATCH}. */
+    public List<Settlement> settlements(List<String> tickers) {
+        List<Settlement> out = new ArrayList<>();
+        for (int i = 0; i < tickers.size(); i += SETTLEMENT_BATCH) {
+            List<String> batch = tickers.subList(i, Math.min(tickers.size(), i + SETTLEMENT_BATCH));
+            Map<String, String> q = new LinkedHashMap<>();
+            q.put("tickers", String.join(",", batch));
+            q.put("limit", "1000");
+            // Not the priority lane: that one is for the detector and poller (code review CR-04).
+            JsonNode body = get("/markets", q, false);
+            for (JsonNode m : body.path("markets")) {
+                String status = text(m, "status");
+                boolean settled = "settled".equals(status) || "finalized".equals(status);
+                out.add(new Settlement(text(m, "ticker"), status == null ? "" : status,
+                        text(m, "result") == null ? "" : text(m, "result"),
+                        settled ? dollars(m, "settlement_value") : null));
+            }
+        }
+        return out;
+    }
+
+    /** Tickers per settlements call. ARBITRARY: keeps the URL short. */
+    static final int SETTLEMENT_BATCH = 50;
+
     /** Public trades on one market, {@code [minTs, maxTs]} in epoch seconds. */
     public List<Trade> trades(String ticker, long minTs, long maxTs) {
         List<Trade> out = new ArrayList<>();

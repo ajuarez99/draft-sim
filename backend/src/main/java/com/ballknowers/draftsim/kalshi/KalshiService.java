@@ -156,7 +156,18 @@ public class KalshiService {
                             BigDecimal preBid, BigDecimal preAsk, BigDecimal postBid, BigDecimal postAsk,
                             Long delayLowSeconds, Long delayHighSeconds, boolean movedInNewsMinute, boolean pulled,
                             BigDecimal tradedContracts, int trades, BigDecimal staleContracts, int staleTrades,
-                            BigDecimal staleCost, BigDecimal edgeEstimate, BigDecimal feeEstimate, String problem) {}
+                            BigDecimal staleCost, BigDecimal edgeEstimate, BigDecimal feeEstimate, String problem,
+                            List<StaleAnalysis.EntryQuote> entries, Long exitAfterSeconds, BigDecimal exitBid,
+                            BigDecimal exitAsk) {
+        /**
+         * {@code entries}: the quote a reader would have faced at each of {@link StaleAnalysis#REACTION_SECONDS} after the
+         * news, only for moments already past. {@code exit*}: the quote at the window's end, where a bet could have been
+         * sold; null until the window has closed.
+         */
+        public MarketRow {
+            entries = entries == null ? List.of() : List.copyOf(entries);
+        }
+    }
 
     public record Summary(int marketsChecked, int marketsWithQuote, int marketsMoved, Long medianDelayHighSeconds,
                           BigDecimal staleContracts, BigDecimal edgeEstimate, BigDecimal feeEstimate) {}
@@ -337,7 +348,8 @@ public class KalshiService {
     }
 
     /** The move plus the raw quotes it was read from, so the price chart draws what the report counted. */
-    private record MoveSource(StaleAnalysis.Move move, List<KalshiRepository.Quote> quotes, List<KalshiClient.Candle> candles) {}
+    private record MoveSource(StaleAnalysis.Move move, KalshiRepository.Quote pre, List<KalshiRepository.Quote> quotes,
+                              List<KalshiClient.Candle> candles) {}
 
     /**
      * Seconds-resolution quotes only when one poller run covered the whole span: started (and so wrote its baseline)
@@ -355,12 +367,12 @@ public class KalshiService {
             Optional<KalshiRepository.Quote> pre = repo.quoteAtOrBefore(ticker, newsAt);
             if (pre.isPresent()) {
                 List<KalshiRepository.Quote> after = repo.quotesAfter(ticker, newsAt, windowEnd);
-                return new MoveSource(StaleAnalysis.fromQuotes(pre.get(), after, newsAt, threshold), after, null);
+                return new MoveSource(StaleAnalysis.fromQuotes(pre.get(), after, newsAt, threshold), pre.get(), after, null);
             }
         }
         List<KalshiClient.Candle> candles = client.candles(series, ticker, newsTs - PRE_QUOTE_LOOKBACK_SECONDS,
                 windowEnd.getEpochSecond());
-        return new MoveSource(StaleAnalysis.fromCandles(candles, newsTs, threshold), null, candles);
+        return new MoveSource(StaleAnalysis.fromCandles(candles, newsTs, threshold), null, null, candles);
     }
 
     private MarketRow analyse(KalshiRepository.NewsMarket m, Instant newsAt, BigDecimal threshold, int windowMinutes) {
@@ -369,17 +381,70 @@ public class KalshiService {
         Instant now = client.now();
         Instant spanEnd = windowEnd.isBefore(now) ? windowEnd : now;
         try {
-            StaleAnalysis.Move move = moveSource(m.series(), m.ticker(), newsAt, threshold, windowMinutes).move();
+            MoveSource src = moveSource(m.series(), m.ticker(), newsAt, threshold, windowMinutes);
+            StaleAnalysis.Move move = src.move();
             if (move == null) {
                 return row(m, null, null, "no quote in the " + PRE_QUOTE_LOOKBACK_SECONDS / 3600 + " hours before the news");
             }
             long tradesTo = move.moved() ? move.moveTs() : spanEnd.getEpochSecond();
             StaleAnalysis.Fills fills = StaleAnalysis.fills(client.trades(m.ticker(), newsTs, tradesTo),
                     move.preBid(), move.preAsk(), move.postBid(), move.postAsk());
-            return row(m, move, fills, null);
+            return withBets(row(m, move, fills, null), src, newsAt, windowEnd, spanEnd);
         } catch (KalshiClient.KalshiException e) {
             return row(m, null, null, e.getMessage());
         }
+    }
+
+    /**
+     * Adds what the what-if bets need: the quote at each reaction time already past, and (once the window has closed)
+     * the quote at its end. Read from the same source as the move, so the bet and the report agree.
+     */
+    static MarketRow withBets(MarketRow r, MoveSource src, Instant newsAt, Instant windowEnd, Instant spanEnd) {
+        long newsTs = newsAt.getEpochSecond();
+        List<StaleAnalysis.EntryQuote> entries = new ArrayList<>();
+        for (long d : StaleAnalysis.REACTION_SECONDS) {
+            // Only a moment inside the window and already past: the candles and quotes were read up to there.
+            if (newsTs + d > windowEnd.getEpochSecond() || newsTs + d > spanEnd.getEpochSecond()) continue;
+            entries.add(src.quotes() != null
+                    ? StaleAnalysis.entryFromQuotes(src.pre(), src.quotes(), newsAt, d)
+                    : StaleAnalysis.entryFromCandles(src.candles(), newsTs, d));
+        }
+        boolean closed = !spanEnd.isBefore(windowEnd);
+        StaleAnalysis.Snapshot exit = !closed ? null
+                : src.quotes() != null ? StaleAnalysis.quoteAt(src.pre(), src.quotes(), windowEnd)
+                : StaleAnalysis.candleAt(src.candles(), windowEnd.getEpochSecond());
+        return new MarketRow(r.ticker(), r.series(), r.label(), r.resolution(), r.preBid(), r.preAsk(), r.postBid(),
+                r.postAsk(), r.delayLowSeconds(), r.delayHighSeconds(), r.movedInNewsMinute(), r.pulled(),
+                r.tradedContracts(), r.trades(), r.staleContracts(), r.staleTrades(), r.staleCost(), r.edgeEstimate(),
+                r.feeEstimate(), r.problem(), entries, exit == null ? null : windowEnd.getEpochSecond() - newsTs,
+                exit == null ? null : exit.bid(), exit == null ? null : exit.ask());
+    }
+
+    // ---- settlements (how a held bet ended) --------------------------------------------------
+
+    /** A finalized market never changes, so its settlement is cached for good (bounded). */
+    private final Map<String, KalshiClient.Settlement> settledCache = new ConcurrentHashMap<>();
+    private static final int MAX_SETTLED_CACHE = 20_000;
+
+    /** How each market settled, or its current status when it hasn't. Finalized answers come from a cache. */
+    public List<KalshiClient.Settlement> settlements(List<String> tickers) {
+        List<String> missing = tickers.stream().distinct().filter(t -> !settledCache.containsKey(t)).toList();
+        Map<String, KalshiClient.Settlement> fresh = new LinkedHashMap<>();
+        if (!missing.isEmpty()) {
+            for (KalshiClient.Settlement s : client.settlements(missing)) {
+                fresh.put(s.ticker(), s);
+                if (s.finalized()) {
+                    if (settledCache.size() >= MAX_SETTLED_CACHE) settledCache.clear();
+                    settledCache.put(s.ticker(), s);
+                }
+            }
+        }
+        List<KalshiClient.Settlement> out = new ArrayList<>();
+        for (String t : tickers.stream().distinct().toList()) {
+            KalshiClient.Settlement s = settledCache.getOrDefault(t, fresh.get(t));
+            if (s != null) out.add(s);
+        }
+        return out;
     }
 
     // ---- price series (the chart under one moved market) ------------------------------------
@@ -531,7 +596,7 @@ public class KalshiService {
                 // A market that never moved had no stale quote, so none of its trades are stale fills (CR-06).
                 stale(mv, f) ? f.staleContracts() : null, stale(mv, f) ? f.staleTrades() : 0,
                 stale(mv, f) ? f.staleCost() : null, stale(mv, f) ? f.edgeEstimate() : null,
-                stale(mv, f) ? f.feeEstimate() : null, problem);
+                stale(mv, f) ? f.feeEstimate() : null, problem, List.of(), null, null, null);
     }
 
     private static boolean stale(StaleAnalysis.Move mv, StaleAnalysis.Fills f) {

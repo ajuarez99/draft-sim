@@ -242,9 +242,9 @@ class StaleAnalysisTest {
     @Test
     void summaryCountsStaleFillsOnlyFromRowsThatCarryThem() {
         var moved = new KalshiService.MarketRow("A", "KXNBAPTS", "A", "minute", d("0.2"), d("0.3"), d("0.4"), d("0.5"),
-                60L, 120L, false, false, d("10"), 1, d("10"), 1, d("3"), d("1.50"), d("0.15"), null);
+                60L, 120L, false, false, d("10"), 1, d("10"), 1, d("3"), d("1.50"), d("0.15"), null, List.of(), null, null, null);
         var still = new KalshiService.MarketRow("B", "KXNBAPTS", "B", "minute", d("0.2"), d("0.3"), d("0.2"), d("0.3"),
-                null, null, false, false, d("99"), 4, null, 0, null, null, null, null);
+                null, null, false, false, d("99"), 4, null, 0, null, null, null, null, List.of(), null, null, null);
         KalshiService.Summary s = KalshiService.summarize(List.of(moved, still));
         assertEquals(1, s.marketsMoved());
         assertEquals(0, s.staleContracts().compareTo(d("10")));
@@ -256,5 +256,70 @@ class StaleAnalysisTest {
         assertTrue(KalshiService.labelMatches("John Collins: 15+", "collins"));
         assertTrue(KalshiService.labelMatches("John Collins: 15+", null));
         assertFalse(KalshiService.labelMatches("Jalen Duren: 10+", "collins"));
+    }
+
+    // ---- what-if bets: the quote a late reader faced ----
+
+    @Test
+    void entryFromCandlesTakesTheWorstPriceInTheMinuteThatHoldsTheReactionTime() {
+        // News at 1_000_020; +30 s = 1_000_050, inside the minute ending 1_000_060.
+        List<KalshiClient.Candle> candles = List.of(
+                candle(1_000_000, "0.40", "0.44"),
+                new KalshiClient.Candle(1_000_060, new KalshiClient.Ohlc(d("0.40"), d("0.40"), d("0.20"), d("0.21")),
+                        new KalshiClient.Ohlc(d("0.44"), d("0.44"), d("0.24"), d("0.25")), BigDecimal.ZERO));
+        StaleAnalysis.EntryQuote q = StaleAnalysis.entryFromCandles(candles, NEWS, 30);
+        // The ask dropped 44 -> 25 somewhere in that minute: buying YES is charged the old 44, buying NO (selling at the
+        // bid) the new 20. The candle can't say which side of the 30 s mark the move fell, so both get the worse price.
+        assertEquals(0, q.ask().compareTo(d("0.44")));
+        assertEquals(0, q.bid().compareTo(d("0.20")));
+        assertFalse(q.exact());
+    }
+
+    @Test
+    void entryFromCandlesCarriesTheLastCloseWhenTheMinuteHasNoCandle() {
+        List<KalshiClient.Candle> candles = List.of(
+                candle(1_000_000, "0.40", "0.44"),
+                candle(1_000_060, "0.30", "0.34"),
+                candle(1_000_300, "0.10", "0.14"));
+        // +120 s = 1_000_140, in the minute ending 1_000_180: no candle, so the 1_000_060 closes carry.
+        StaleAnalysis.EntryQuote q = StaleAnalysis.entryFromCandles(candles, NEWS, 120);
+        assertEquals(0, q.bid().compareTo(d("0.30")));
+        assertEquals(0, q.ask().compareTo(d("0.34")));
+    }
+
+    @Test
+    void entryFromCandlesShowsNoOfferWhenTheSideWasPulledInThatMinute() {
+        List<KalshiClient.Candle> candles = List.of(
+                candle(1_000_000, "0.40", "0.44"),
+                new KalshiClient.Candle(1_000_060, flat("0.40"),
+                        new KalshiClient.Ohlc(d("0.44"), d("0.44"), null, null, true), BigDecimal.ZERO));
+        StaleAnalysis.EntryQuote q = StaleAnalysis.entryFromCandles(candles, NEWS, 30);
+        assertNull(q.ask());
+        assertEquals(0, q.bid().compareTo(d("0.40")));
+    }
+
+    @Test
+    void entryFromQuotesIsTheLastStoredQuoteAtTheReactionTime() {
+        Instant news = Instant.ofEpochSecond(NEWS);
+        var pre = new KalshiRepository.Quote(news.minusSeconds(5), d("0.40"), d("0.44"));
+        var after = List.of(
+                new KalshiRepository.Quote(news.plusSeconds(20), d("0.39"), d("0.43")),
+                new KalshiRepository.Quote(news.plusSeconds(45), d("0.20"), d("0.24")));
+        StaleAnalysis.EntryQuote at30 = StaleAnalysis.entryFromQuotes(pre, after, news, 30);
+        assertEquals(0, at30.ask().compareTo(d("0.43")));
+        assertTrue(at30.exact());
+        StaleAnalysis.EntryQuote at60 = StaleAnalysis.entryFromQuotes(pre, after, news, 60);
+        assertEquals(0, at60.bid().compareTo(d("0.20")));
+    }
+
+    @Test
+    void candleAtIsEachSidesLastCloseAtOrBeforeTheMoment() {
+        List<KalshiClient.Candle> candles = List.of(
+                candle(1_000_000, "0.40", "0.44"),
+                candle(1_000_060, null, "0.34"),
+                candle(1_000_120, "0.10", "0.14"));
+        StaleAnalysis.Snapshot s = StaleAnalysis.candleAt(candles, 1_000_060);
+        assertEquals(0, s.bid().compareTo(d("0.40")));
+        assertEquals(0, s.ask().compareTo(d("0.34")));
     }
 }

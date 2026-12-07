@@ -5408,6 +5408,32 @@ export type KalshiMarketRow = {
   edgeEstimate: number | null
   feeEstimate: number | null
   problem: string | null
+  /** The quote a reader faced at each reaction time after the news (only moments already past). See KalshiEntryQuote. */
+  entries: KalshiEntryQuote[]
+  /** Seconds from the news to the window's end; null while the window is open. */
+  exitAfterSeconds: number | null
+  /** The quote at the window's end, where a what-if bet is sold. Null side: nothing to sell into. */
+  exitBid: number | null
+  exitAsk: number | null
+}
+
+/**
+ * StaleAnalysis.EntryQuote. exact: from the poller. Otherwise from 1-minute candles, and then it is the WORST price in
+ * the minute holding that moment (highest ask, lowest bid). A null side: no offer to trade against.
+ */
+export type KalshiEntryQuote = {
+  afterSeconds: number
+  bid: number | null
+  ask: number | null
+  exact: boolean
+}
+
+/** KalshiClient.Settlement. value: what one YES contract paid (0..1), null until settled. result 'scalar' = fair-price settle. */
+export type KalshiSettlement = {
+  ticker: string
+  status: string
+  result: string
+  value: number | null
 }
 
 /** KalshiService.Summary */
@@ -5439,6 +5465,12 @@ export type KalshiReport = {
 
 const kalshiHeaders = (token: string, body = false): HeadersInit =>
   body ? { 'X-Admin-Token': token, 'Content-Type': 'application/json' } : { 'X-Admin-Token': token }
+
+export const getKalshiSettlements = (token: string, tickers: string[], signal?: AbortSignal) =>
+  apiFetch(`/api/admin/kalshi/settlements?tickers=${encodeURIComponent(tickers.join(','))}`, {
+    headers: kalshiHeaders(token),
+    signal,
+  }).then(adminJson<KalshiSettlement[]>)
 
 export const getKalshiStatus = (token: string) =>
   apiFetch('/api/admin/kalshi/status', { headers: kalshiHeaders(token) }).then(adminJson<KalshiStatus>)

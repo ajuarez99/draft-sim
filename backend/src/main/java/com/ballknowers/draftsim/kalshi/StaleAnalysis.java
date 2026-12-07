@@ -164,6 +164,80 @@ public final class StaleAnalysis {
         return quote != null && price.subtract(quote).abs().compareTo(STALE_TOLERANCE) <= 0;
     }
 
+    // ---- what-if bets: the quote a late reader would have faced --------------------------------
+
+    /** How long after the news the bet simulator lets you react. ARBITRARY: hand-set, a guess at human reaction times. */
+    public static final List<Long> REACTION_SECONDS = List.of(30L, 60L, 120L, 300L);
+
+    /**
+     * The quote you would have faced {@code afterSeconds} after the news. {@code exact}: read from the poller's quotes.
+     * From 1-minute candles it is the WORST price in the minute that contains that moment (the highest ask, the lowest
+     * bid), since the candle can't say when inside the minute the price moved; a side that was empty at any point in
+     * that minute is null. A null side means there was nothing to buy or sell against.
+     */
+    public record EntryQuote(long afterSeconds, BigDecimal bid, BigDecimal ask, boolean exact) {}
+
+    /** The quote in effect at one moment (a carried close or the last stored quote): where you could have sold. */
+    public record Snapshot(BigDecimal bid, BigDecimal ask) {}
+
+    static EntryQuote entryFromCandles(List<KalshiClient.Candle> candles, long newsTs, long afterSeconds) {
+        long at = newsTs + afterSeconds;
+        BigDecimal bid = null, ask = null;
+        KalshiClient.Candle containing = null;
+        for (KalshiClient.Candle c : candles) {
+            if (c.endTs() >= at) {
+                // A candle covers (endTs - 60, endTs]; a later one means nothing changed in `at`'s minute.
+                if (c.endTs() - 60 < at) containing = c;
+                break;
+            }
+            if (c.yesBid() != null) bid = c.yesBid().close();
+            if (c.yesAsk() != null) ask = c.yesAsk().close();
+        }
+        if (containing != null) {
+            if (containing.yesBid() != null) bid = containing.yesBid().pulled() ? null : extreme(containing.yesBid(), false);
+            if (containing.yesAsk() != null) ask = containing.yesAsk().pulled() ? null : extreme(containing.yesAsk(), true);
+        }
+        return new EntryQuote(afterSeconds, bid, ask, false);
+    }
+
+    /** The highest (max) or lowest of a candle side's four prices, ignoring missing ones. */
+    private static BigDecimal extreme(KalshiClient.Ohlc side, boolean max) {
+        BigDecimal out = null;
+        for (BigDecimal v : new BigDecimal[] {side.open(), side.high(), side.low(), side.close()}) {
+            if (v == null) continue;
+            if (out == null || (max ? v.compareTo(out) > 0 : v.compareTo(out) < 0)) out = v;
+        }
+        return out;
+    }
+
+    /** {@code pre}: the last stored quote at or before the news; {@code after}: the stored changes after it, oldest first. */
+    static EntryQuote entryFromQuotes(KalshiRepository.Quote pre, List<KalshiRepository.Quote> after, Instant newsAt,
+                                      long afterSeconds) {
+        Snapshot s = quoteAt(pre, after, newsAt.plusSeconds(afterSeconds));
+        return new EntryQuote(afterSeconds, s.bid(), s.ask(), true);
+    }
+
+    /** Each side's last close in candles ending at or before {@code ts}. */
+    static Snapshot candleAt(List<KalshiClient.Candle> candles, long ts) {
+        BigDecimal bid = null, ask = null;
+        for (KalshiClient.Candle c : candles) {
+            if (c.endTs() > ts) break;
+            if (c.yesBid() != null) bid = c.yesBid().close();
+            if (c.yesAsk() != null) ask = c.yesAsk().close();
+        }
+        return new Snapshot(bid, ask);
+    }
+
+    /** The last stored quote at or before {@code at}. */
+    static Snapshot quoteAt(KalshiRepository.Quote pre, List<KalshiRepository.Quote> after, Instant at) {
+        KalshiRepository.Quote last = pre;
+        for (KalshiRepository.Quote q : after) {
+            if (q.ts().isAfter(at)) break;
+            last = q;
+        }
+        return last == null ? new Snapshot(null, null) : new Snapshot(last.yesBid(), last.yesAsk());
+    }
+
     private static BigDecimal scale(BigDecimal b) {
         return b.setScale(2, RoundingMode.HALF_UP);
     }

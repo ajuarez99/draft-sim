@@ -7638,7 +7638,7 @@ td.rv-po { border-left: 1px dashed var(--line); }
 }
 
 /* ---- Kalshi stale-prop watcher (/admin/kalshi, claude/kalshi-stale-watch.md) ----
-   Order: status strip, logged news (the page), how to read this. Only existing tokens; there is no
+   Order: the what-if bet answer, logged news, the status strip, how to read this. Only existing tokens; there is no
    amber/warn token, so data-validity warnings share `.kx-warn` (loss red) with errors. */
 .kx-page { min-width: 0; }
 .visually-hidden {
@@ -7708,6 +7708,29 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-primary:hover:not(:disabled) { filter: brightness(1.08); }
 .kx-primary:disabled { opacity: 0.55; cursor: default; }
 .kx-primary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+/* What-if bets: the page's answer, first. Win/loss use the existing up/down tokens. */
+.kx-pos { color: var(--up); }
+.kx-neg { color: var(--down); }
+.kx-mini-v.is-pos { color: var(--up); }
+.kx-bets { margin-bottom: 16px; }
+.kx-bets .panel-head { margin-bottom: 8px; flex-wrap: wrap; gap: 8px 16px; }
+.kx-bets .panel-head h2 { margin: 0; }
+.kx-bet-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 4px 0 14px; font-size: 14px; }
+.kx-bet-controls .kx-field { color: var(--text); font-size: 14px; }
+.kx-dollar { display: inline-flex; align-items: center; gap: 2px; }
+.kx-bet-answer { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 24px; margin: 4px 0 10px; }
+.kx-bet-big .us-big { font-size: 34px; line-height: 1.1; }
+.kx-bet-label { font-size: 14px; font-weight: 600; margin-top: 2px; }
+.kx-bet-lede { font-size: 14px; margin: 6px 0; }
+.kx-bet { margin: 4px 0 8px; }
+.kx-bet-none { margin: 8px 0; }
+.kx-bet-table td, .kx-bet-table th { vertical-align: top; }
+.kx-bet-table tfoot th, .kx-bet-table tfoot td { font-weight: 600; border-top: 1px solid var(--line); }
+@media (max-width: 560px) {
+  .kx-bet-answer { grid-template-columns: minmax(0, 1fr); }
+  .kx-bet-big .us-big { font-size: 28px; }
+}
 
 /* Logged news */
 .kx-list .panel-head { margin-bottom: 8px; }

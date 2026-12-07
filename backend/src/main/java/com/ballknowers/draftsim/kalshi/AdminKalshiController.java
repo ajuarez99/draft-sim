@@ -159,6 +159,22 @@ public class AdminKalshiController {
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(body("code", "not_found", "message", "no such news")));
     }
 
+    /** Most tickers one settlements call accepts. 200 tickers already made a ~7.6 KB URL (Tomcat refuses past 8 KB), so 100. */
+    static final int MAX_SETTLEMENT_TICKERS = 100;
+
+    /** How each market settled (or that it hasn't yet), for the what-if bets held to the end. Comma-separated tickers. */
+    @GetMapping("/settlements")
+    public ResponseEntity<?> settlements(@RequestParam String tickers) {
+        List<String> list = java.util.Arrays.stream(tickers.split(","))
+                .map(String::trim).filter(t -> !t.isEmpty()).distinct().toList();
+        if (list.isEmpty()) return bad("bad_tickers", "tickers is required");
+        if (list.size() > MAX_SETTLEMENT_TICKERS) return bad("bad_tickers", "at most " + MAX_SETTLEMENT_TICKERS + " tickers");
+        if (list.stream().anyMatch(t -> t.length() > 100 || !t.matches("[A-Za-z0-9._-]+"))) {
+            return bad("bad_tickers", "tickers must be Kalshi market tickers");
+        }
+        return ResponseEntity.ok(service.settlements(list));
+    }
+
     /** One market's bid/ask around the news, for the chart under a moved row. */
     @GetMapping("/news/{id}/prices")
     public ResponseEntity<?> prices(@PathVariable long id, @RequestParam String ticker,
