@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import PageHeader from '../components/PageHeader'
-import KalshiTimeline from '../components/KalshiTimeline'
+import KalshiTimeline, { buildGroups } from '../components/KalshiTimeline'
+import { teamLogoSrc } from '../components/PlayerFace'
 import KalshiPriceChart, { defaultMarket } from '../components/KalshiPriceChart'
 import {
   deleteKalshiNews,
@@ -24,21 +25,34 @@ import {
   type KalshiSettlement,
   type KalshiStatus,
 } from '../api'
-import { REACTIONS, eventBet, nightBets, reactionText, type EventBet } from '../kalshiBets'
+import { REACTIONS, eventBet, nightBets, pnlKind, reactionText, type EventBet } from '../kalshiBets'
 import { AdminTokenRequiredError } from '../apiError'
 import { readToken, writeToken } from '../adminToken'
 import {
   ET,
   cents,
+  RESULT_BADGE,
   clock,
+  clockShort,
+  busyMark,
+  dataState,
+  eventDirection,
+  listCategory,
+  kalshiNowMs,
   money,
   nightKey,
   nightLabel,
+  noteFacts,
   qty,
   reasonFor,
+  repeatAnchors,
+  resultKind,
   subjectOf,
+  visibleEventIds,
   type EventView,
+  type ListCategory,
   type Reason,
+  type ResultKind,
 } from '../kalshiNight'
 
 /**
@@ -80,12 +94,6 @@ const dayKey = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { time
 function short(iso: string | null): string {
   if (!iso) return '–'
   return dayKey(iso) === dayKey(new Date().toISOString()) ? clock(iso) : when(iso)
-}
-
-/** The list's day heading: a night, not a calendar day, so a 1 AM event stays under the evening it belongs to. */
-function dayLabel(iso: string, nowMs: number): string {
-  const k = nightKey(iso)
-  return k === nightKey(new Date(nowMs).toISOString()) ? 'Tonight' : nightLabel(k)
 }
 
 function delayText(r: KalshiMarketRow): string {
@@ -189,6 +197,34 @@ function Caveats({ status }: { status: KalshiStatus }) {
 
 // ---- Status strip ----------------------------------------------------------------------------
 
+/** ARBITRARY: hand-set. A failure this old is not a blip; one ESPN backoff step is 30 s. */
+const DETECTOR_ALERT_MS = 2 * 60_000
+
+function minutesText(ms: number): string {
+  const m = Math.round(ms / 60_000)
+  if (m < 60) return plural(m, 'minute', 'minutes')
+  const h = Math.round(m / 60)
+  return h < 48 ? plural(h, 'hour', 'hours') : plural(Math.round(h / 24), 'day', 'days')
+}
+
+/**
+ * Top-of-page alarm for a detector that is on but not working. Prod's detector failed every check from about Dec 3 to
+ * Dec 7, 2026 (ESPN answered 403) and the only sign was one line in the watcher panel, below the whole event list.
+ */
+export function DetectorAlert({ status, nowMs }: { status: KalshiStatus; nowMs: number }) {
+  const d = status.detector
+  if (!d.running || !d.failingSince) return null
+  const failingMs = nowMs - new Date(d.failingSince).getTime()
+  if (failingMs < DETECTOR_ALERT_MS) return null
+  return (
+    <div className="kx-alert" role="alert">
+      <strong>Automatic news has not worked for {minutesText(failingMs)}.</strong> No news is being logged.{' '}
+      {d.lastOkAt ? `Last good check ${short(d.lastOkAt)}.` : 'No check has worked since the server started.'}{' '}
+      {plural(d.failedChecks, 'failed check', 'failed checks')}, latest error: {d.lastError}
+    </div>
+  )
+}
+
 function Detector({ token, status, onChange }: { token: string; status: KalshiStatus; onChange: () => void }) {
   const d = status.detector
   const [busy, setBusy] = useState(false)
@@ -222,7 +258,8 @@ function Detector({ token, status, onChange }: { token: string; status: KalshiSt
             : `Watching ${d.preGameGames.join(', ')}`}
         </li>
         <li className="muted">
-          {qty(d.marketsWatched)} markets watched · last check {short(d.lastTickAt)}
+          {qty(d.marketsWatched)} markets watched ·{' '}
+          {failed ? `last good check ${d.lastOkAt ? short(d.lastOkAt) : 'none since restart'}` : `last check ${short(d.lastTickAt)}`}
         </li>
         <li className="muted">
           {plural(d.detections, 'detection', 'detections')} since restart{d.lastDetectionAt ? `, last ${short(d.lastDetectionAt)}` : ''}
@@ -694,22 +731,69 @@ function ReasonLine({ reason }: { reason: Reason }) {
   )
 }
 
-function BetTable({ bet, report, stake, reaction }: { bet: EventBet; report: KalshiReport; stake: number; reaction: number }) {
+/** The ticket's slip: labelled values, like the top of a bet slip. */
+function Slip({ bet, reaction, auto }: { bet: EventBet; reaction: number; auto: boolean }) {
+  const side = bet.side?.toUpperCase() ?? ''
+  const allSold = bet.linesSold === bet.lines.length
+  const allSettled = bet.linesSettled === bet.lines.length
+  const item = (label: string, value: ReactNode, key: string) => (
+    <div className="kx-slip-item" key={key}>
+      <dt>{label}</dt>
+      <dd className="mono">{value}</dd>
+    </div>
+  )
+  const tone = (v: number) => {
+    const k = pnlKind(v)
+    return k === 'lost' ? 'kx-neg' : k === 'won' ? 'kx-pos' : undefined
+  }
+  return (
+    <dl className="kx-slip">
+      {/* Neutral for YES and NO alike: green means "won" and nothing else. */}
+      {item('Side', <span className="kx-pill">{side}</span>, 'side')}
+      {item('Stake', money(bet.staked), 'stake')}
+      {item('Bought', `${reactionText(reaction)} after ${auto ? 'the first move' : 'the news'}`, 'in')}
+      {bet.soldPnl != null && allSold && item('Returned if sold', money(bet.staked + bet.soldPnl), 'ret')}
+      {bet.soldPnl != null &&
+        (allSold
+          ? item('Profit if sold', <span className={tone(bet.soldPnl)}>{signed(bet.soldPnl)}</span>, 'sold')
+          : item(`Profit on lines sold so far (${bet.linesSold} of ${bet.lines.length})`, <span className={tone(bet.soldPnl)}>{signed(bet.soldPnl)}</span>, 'sold'))}
+      {item(
+        'Profit if held',
+        bet.heldPnl == null ? (
+          'not settled yet'
+        ) : (
+          <>
+            <span className={tone(bet.heldPnl)}>{signed(bet.heldPnl)}</span>
+            {!allSettled && ` (${bet.linesSettled} of ${bet.lines.length} settled)`}
+          </>
+        ),
+        'held',
+      )}
+    </dl>
+  )
+}
+
+/** A line's result, as a word: Hit, Missed, DNP (the player didn't play, so Kalshi paid a fair price) or Pending. Not "Won"/"Lost": a Won bet can hold Missed lines. */
+function LegBadge({ line, side }: { line: EventBet['lines'][number]; side: EventBet['side'] }) {
+  if (line.heldPnl == null || line.result == null) return <span className="kx-pill kx-leg">Pending</span>
+  if (line.result === 'scalar') return <span className="kx-pill kx-leg">DNP</span>
+  return line.result === side ? <span className="kx-pill kx-pill-on kx-leg">Hit</span> : <span className="kx-pill kx-pill-loss kx-leg">Missed</span>
+}
+
+function BetTable({ bet, report, stake, reaction, head: H }: { bet: EventBet; report: KalshiReport; stake: number; reaction: number; head: Head }) {
   if (bet.skipped) return <p className="muted small kx-bet-none">{`No bet: ${bet.skipped}.`}</p>
   if (!bet.side) {
     return (
       <p className="muted small kx-bet-none">
-        No bet: the markets that moved didn&rsquo;t agree on a direction ({bet.up} up, {bet.down} down), so the news didn&rsquo;t point
-        one way.
+        No bet: the lines that moved didn&rsquo;t agree ({bet.up} up, {bet.down} down), so the prices didn&rsquo;t point one way.
       </p>
     )
   }
   const side = bet.side.toUpperCase()
   return (
     <div className="kx-bet">
-      <h4 className="kx-group">
-        {`Your ${money(stake)} bet: ${side} on ${plural(bet.lines.length, 'line', 'lines')}, ${reactionText(reaction)} after the news`}
-      </h4>
+      {bet.lines.length > 0 && <Slip bet={bet} reaction={reaction} auto={report.news.source === 'auto'} />}
+      <H className="kx-group">{`Lines, ${money(stake)} split evenly`}</H>
       {(bet.noOffer > 0 || bet.noEntry > 0) && (
         <p className="muted small">
           {bet.noOffer > 0 && `${plural(bet.noOffer, 'line', 'lines')} had nothing to buy at that moment. `}
@@ -725,7 +809,7 @@ function BetTable({ bet, report, stake, reaction }: { bet: EventBet; report: Kal
             <thead>
               <tr>
                 <th scope="col">Line</th>
-                <th scope="col" className="us-num">Paid</th>
+                <th scope="col" className="us-num">Entry</th>
                 <th scope="col" className="us-num">{`Sold ${report.windowMinutes} min after`}</th>
                 <th scope="col" className="us-num">Settled</th>
               </tr>
@@ -744,10 +828,10 @@ function BetTable({ bet, report, stake, reaction }: { bet: EventBet; report: Kal
                     {l.soldPnl == null && l.rode && l.exitPnl != null ? (
                       <>
                         <span className={l.exitPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.exitPnl)}</span>
-                        <span className="kx-sub">nothing to sell into, so held</span>
+                        <span className="kx-sub">no buyer, so held</span>
                       </>
                     ) : l.soldPnl == null ? (
-                      <span className="muted">{report.windowClosed ? 'nothing to sell into; not settled yet' : 'window still open'}</span>
+                      <span className="muted">{report.windowClosed ? 'no buyer; not settled yet' : 'window still open'}</span>
                     ) : (
                       <>
                         <span className={l.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.soldPnl)}</span>
@@ -756,6 +840,7 @@ function BetTable({ bet, report, stake, reaction }: { bet: EventBet; report: Kal
                     )}
                   </td>
                   <td className="us-num mono">
+                    <LegBadge line={l} side={bet.side} />
                     {l.heldPnl == null ? (
                       <span className="muted">not settled yet</span>
                     ) : (
@@ -772,12 +857,12 @@ function BetTable({ bet, report, stake, reaction }: { bet: EventBet; report: Kal
             </tbody>
             <tfoot>
               <tr>
-                <th scope="row">Total</th>
+                <th scope="row">Bet total</th>
                 <td className="us-num mono">{money(bet.staked)}</td>
                 <td className="us-num mono">
                   {bet.soldPnl == null ? '–' : <span className={bet.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(bet.soldPnl)}</span>}
                   {bet.soldPnl != null && bet.linesSold < bet.lines.length && <span className="kx-sub">{`${bet.linesSold} of ${bet.lines.length} lines`}</span>}
-                  {bet.linesRode > 0 && <span className="kx-sub">{`${plural(bet.linesRode, 'line', 'lines')} held: nothing to sell into`}</span>}
+                  {bet.linesRode > 0 && <span className="kx-sub">{`${plural(bet.linesRode, 'line', 'lines')}: no buyer, so held`}</span>}
                 </td>
                 <td className="us-num mono">
                   {bet.heldPnl == null ? '–' : <span className={bet.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(bet.heldPnl)}</span>}
@@ -799,6 +884,7 @@ function ReportView({
   bet,
   stake,
   reaction,
+  head: H,
 }: {
   report: KalshiReport
   token: string
@@ -806,6 +892,7 @@ function ReportView({
   bet: EventBet | null
   stake: number
   reaction: number
+  head: Head
 }) {
   const s = report.summary
   const [picked, setPicked] = useState<string | null>(null)
@@ -825,12 +912,12 @@ function ReportView({
   return (
     <div className="kx-report">
       <ReasonLine reason={reason} />
-      {bet && <BetTable bet={bet} report={report} stake={stake} reaction={reaction} />}
-      <h4 className="kx-group">How the prices moved</h4>
+      {bet && <BetTable bet={bet} report={report} stake={stake} reaction={reaction} head={H} />}
+      <H className="kx-group">How the prices moved</H>
       <p className="muted small kx-report-line">
         {`Built ${clock(report.builtAt)}${report.windowClosed ? '' : ', while the window was still open'}.`}
         {report.news.source === 'auto' &&
-          ' Automatic event: timed at the first price move, so the first markets always move in the news minute.'}
+          ' Auto event: timed at the first price move, so the first markets always move in the news minute.'}
       </p>
       {report.marketsFromNow && (
         <p className="kx-warn small">
@@ -864,7 +951,7 @@ function ReportView({
           {moved.length > 0 ? <MovedTable rows={moved} onChart={chartMarket} auto={report.news.source === 'auto'} /> : <p className="muted small">No market moved {thr} or more.</p>}
           {unread.length > 0 && (
             <>
-              <h4 className="kx-group">Couldn&rsquo;t read</h4>
+              <H className="kx-group">Couldn&rsquo;t read</H>
               {unread.map((r) => (
                 <p key={r.ticker} className="kx-unread">
                   <strong>{r.label}</strong> <span className="muted">{seriesName(r.series)}</span>
@@ -889,6 +976,9 @@ function ReportView({
 
 // ---- Logged news -----------------------------------------------------------------------------
 
+/** The heading level for an opened bet's sections: h4 under a game's h3, h3 when the list has no game heads. */
+type Head = 'h3' | 'h4'
+
 type Settings = { threshold: number; windowMinutes: number; allSeries: boolean }
 type Entry = {
   report: KalshiReport | null
@@ -909,27 +999,199 @@ function Chevron() {
   )
 }
 
-function Mini({ value, label, neg, pos }: { value: string; label: string; neg?: boolean; pos?: boolean }) {
+/** The team's logo from Sleeper's CDN. Kalshi's codes are the CDN's file names (all 30 measured); an unknown code hides the image and the text code beside it stays. */
+function TeamLogo({ team }: { team: string }) {
+  const [bad, setBad] = useState(false)
+  if (bad) return null
+  return <img className="kx-logo" src={teamLogoSrc('nba', team)} alt="" width={24} height={24} loading="lazy" onError={() => setBad(true)} />
+}
+
+/** "5 down, 2 pulled, 3 widened": the non-zero counts, in words. */
+function directionText(d: { down: number; up: number; widened: number; flat: number; pulled: number }): string {
+  const parts: [number, string][] = [[d.down, 'down'], [d.pulled, 'pulled'], [d.widened, 'widened'], [d.up, 'up'], [d.flat, 'flat']]
+  return parts.filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`).join(', ')
+}
+
+/** The result slot of a row: a hero number, its label, the held line and a badge. One place, so every state reads the same way. */
+function ResultSlot({
+  kind,
+  busy,
+  entry,
+  item,
+  report,
+  bet,
+  current,
+  onAnalyze,
+  compact,
+}: {
+  kind: ResultKind
+  /** A re-run in flight or failed while the row keeps its earlier result: an extra mark beside the badge. */
+  busy: 'analyzing' | 'error' | null
+  entry: Entry | undefined
+  item: KalshiNews
+  report: KalshiReport | null
+  bet: EventBet | null
+  current: boolean
+  onAnalyze: () => void
+  compact: boolean
+}) {
+  const what = `${subjectOf(item) ?? 'team news'}, ${item.team}, ${clock(item.ts)}`
+  const badge = RESULT_BADGE[kind]
+  const pillClass = kind === 'won' ? 'kx-pill kx-pill-on' : kind === 'lost' ? 'kx-pill kx-pill-loss' : kind === 'error' ? 'kx-pill kx-pill-err' : kind === 'open' ? 'kx-pill kx-state' : 'kx-pill'
+  const pill = badge && (
+    <span className={pillClass} title={kind === 'open' ? 'Sold result not known yet' : undefined}>
+      {badge}
+    </span>
+  )
+  // Neutral, not red: an old setting is not a loss. The detail is also visible text in the opened bet.
+  const stale = report && !current && (
+    <span
+      className="kx-pill"
+      title={`Ran at ${cents(report.threshold)}, ${report.windowMinutes} min${report.allSeries ? ', all stats' : ''}. Run again for current settings`}
+    >
+      Old settings
+    </span>
+  )
+  const extra =
+    busy === 'analyzing' ? (
+      <span className="kx-pill kx-state">Reading again</span>
+    ) : busy === 'error' ? (
+      <span className="kx-pill kx-pill-err">{RESULT_BADGE.error}</span>
+    ) : null
+  if (kind === 'todo') {
+    return (
+      <div className="kx-result is-todo">
+        <button type="button" className="action-button" onClick={onAnalyze} aria-label={`Analyze: ${what}`}>
+          Analyze
+        </button>
+      </div>
+    )
+  }
+  if (kind === 'analyzing') {
+    const p = entry?.progress
+    const has = !!p && p.marketsTotal > 0
+    return (
+      <div className="kx-result is-analyzing">
+        <span className="kx-prog">
+          <span
+            className="progress"
+            role="progressbar"
+            aria-label={`Reading Kalshi for ${what}`}
+            aria-valuemin={0}
+            aria-valuemax={has ? p!.marketsTotal : 1}
+            aria-valuenow={has ? p!.marketsDone : 0}
+          >
+            <span className="progress-bar" style={{ display: 'block', width: `${has ? (p!.marketsDone / p!.marketsTotal) * 100 : 0}%` }} />
+          </span>
+          <span className="muted small mono">{has ? `${p!.marketsDone} of ${p!.marketsTotal}` : 'Reading Kalshi…'}</span>
+        </span>
+      </div>
+    )
+  }
+  if (kind === 'error') {
+    return (
+      <div className="kx-result is-todo">
+        <button type="button" className="action-button" onClick={onAnalyze} aria-label={`Try again: ${what}`}>
+          Try again
+        </button>
+        {pill}
+      </div>
+    )
+  }
+  const wm = report?.windowMinutes ?? 0
+  const b = bet
+  const after = item.source === 'auto' ? 'the first move' : 'the news'
+  let hero = ''
+  let heroTone = ''
+  let heroLabel: string | null = null
+  let plain = false
+  let held: string | null = null
+  let heldTone = ''
+  if (kind === 'skipped' || kind === 'noside' || kind === 'nobuy') {
+    // No bet: a muted label, not a bold word. The badge carries the state.
+    plain = true
+    heroLabel =
+      kind === 'skipped'
+        ? (b?.skipped ?? '')
+        : kind === 'noside'
+          ? (b?.up ?? 0) + (b?.down ?? 0) === 0
+            ? 'no line moved up or down' // only widened, pulled or flat: nothing to read a side from
+            : `${plural(b?.up ?? 0, 'line', 'lines')} up, ${b?.down ?? 0} down`
+          : 'nothing to buy then'
+  } else if (b) {
+    const done = kind === 'won' || kind === 'lost' || kind === 'even'
+    if (done) {
+      hero = kind === 'even' ? money(0) : signed(b.soldPnl ?? 0)
+      heroTone = kind === 'won' ? ' kx-pos' : kind === 'lost' ? ' kx-neg' : ''
+      heroLabel = `sold ${wm} min after ${after}`
+    } else if (report && !report.windowClosed) {
+      hero = '–'
+      heroLabel = `sells at ${clockShort(new Date(Date.parse(item.ts) + wm * 60_000).toISOString())}`
+    } else if (b.soldPnl != null) {
+      hero = signed(b.soldPnl)
+      heroTone = pnlTone(b.soldPnl)
+      heroLabel = `${b.linesSold} of ${b.lines.length} lines sold so far`
+    } else {
+      hero = '–'
+      heroLabel = 'not settled yet'
+    }
+    if (!compact && !(report && !report.windowClosed)) {
+      if (b.linesSettled < b.lines.length) {
+        if (b.heldPnl != null) {
+          held = `held ${signed(b.heldPnl)}, ${b.linesSettled} of ${b.lines.length} settled`
+          heldTone = pnlTone(b.heldPnl)
+        } else held = 'held: not settled yet'
+      } else if (b.heldPnl != null) {
+        held = `held ${signed(b.heldPnl)} · on ${money(b.staked)}`
+        heldTone = pnlTone(b.heldPnl)
+      }
+    }
+  }
   return (
-    <div className="kx-mini">
-      <span className={`kx-mini-v mono${neg ? ' is-neg' : pos ? ' is-pos' : ''}`}>{value}</span>
-      <span className="kx-mini-l">{label}</span>
+    <div className="kx-result">
+      <div className="kx-hero">
+        {hero && <span className={`kx-hero-v mono${heroTone}`}>{hero}</span>}
+        {heroLabel && (
+          <span className={`kx-hero-l${plain ? ' is-plain' : ''}`} title={heroLabel}>
+            {heroLabel}
+          </span>
+        )}
+      </div>
+      {held && (
+        <div className={`kx-held mono${heldTone}`} title={held}>
+          {held}
+        </div>
+      )}
+      <span className="kx-badges">
+        {pill}
+        {stale}
+        {extra}
+      </span>
     </div>
   )
 }
 
-function EventRow({
+/** The colour class for a signed amount, by the cent-rounded rule (zero has none). */
+function pnlTone(v: number): string {
+  const k = pnlKind(v)
+  return k === 'won' ? ' kx-pos' : k === 'lost' ? ' kx-neg' : ''
+}
+
+export function EventRow({
   item,
   entry,
   settings,
   isNew,
   open,
+  repeat,
   reason,
   hot,
   token,
   bet,
   stake,
   reaction,
+  head,
+  deleteError,
   onHover,
   onToggle,
   onAnalyze,
@@ -940,6 +1202,8 @@ function EventRow({
   settings: Settings
   isNew: boolean
   open: boolean
+  /** A repeat of an earlier event on the same player inside the window: a slim row under the first one. */
+  repeat: boolean
   reason: Reason
   /** The timeline dot for this event is under the pointer. */
   hot: boolean
@@ -947,6 +1211,10 @@ function EventRow({
   bet: EventBet | null
   stake: number
   reaction: number
+  /** The heading level for the opened bet's sections. */
+  head: Head
+  /** A failed Delete, shown in the opened bet. It is not an analysis error and does not change the row's result. */
+  deleteError: string | null
   onHover: (hovering: boolean) => void
   onToggle: () => void
   onAnalyze: () => void
@@ -956,104 +1224,142 @@ function EventRow({
   const loading = entry?.loading ?? false
   const error = entry?.error ?? null
   const subject = subjectOf(item)
-  const what = `${item.team} news from ${clock(item.ts)}`
   const reportId = `kx-report-${item.id}`
-  const s = report?.summary
   const current = report ? isCurrent(report, settings) : true
+  const view: EventView = { report, loading, error, current }
+  // The result follows the data: a kept report stays Won / Lost / No bet while a re-run is in flight or has failed.
+  const kind = resultKind(dataState(view), bet)
+  const busy = busyMark(view)
+  const badge = RESULT_BADGE[kind]
+  const s = report?.summary
+  const facts = item.source === 'auto' ? noteFacts(item.note) : null
+  const discRef = useRef<HTMLButtonElement>(null)
+  const focusAfter = useRef(false)
+
+  // Analyze unmounts its button; keyboard focus would fall to the page. Move it to this row's chevron once the run starts.
+  useEffect(() => {
+    if (focusAfter.current && loading) {
+      focusAfter.current = false
+      discRef.current?.focus()
+    }
+  }, [loading])
+  const analyze = () => {
+    focusAfter.current = true
+    onAnalyze()
+  }
+
+  const moved = s ? `${s.marketsMoved} of ${s.marketsWithQuote} lines moved` : facts ? `${facts.moved} of ${facts.of} lines moved` : null
+  const dir = facts ? eventDirection(item, report) : null
+  const dirText = dir ? directionText(dir) : ''
+  const timeText = clock(item.ts)
+  const who = subject ?? 'Team news'
+  const what = `${who}, ${item.team}, ${timeText}`
+  const pnl = kind === 'won' || kind === 'lost' || kind === 'even' ? `, ${signed(bet?.soldPnl ?? 0)} if sold` : ''
+  // A fixed name; aria-expanded carries open/closed.
+  const discLabel = `Bet for ${subject ?? 'team news'}, ${item.team}, ${timeText}: ${badge ?? (kind === 'analyzing' ? 'reading' : 'not analyzed')}${pnl}`
+  const showReason = !repeat && reason.kind !== 'none'
+
+  function rowClick(e: MouseEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).closest('button, a, input, select, summary')) return
+    onToggle()
+  }
+
   return (
     <li
       id={`kx-event-${item.id}`}
-      className={`kx-event${open ? ' is-open' : ''}${hot ? ' is-hot' : ''}${!report && !loading && !error ? ' is-idle' : ''}`}
+      className={`kx-event r-${kind}${showReason ? '' : ' no-reason'}${repeat ? ' is-repeat' : ''}${open ? ' is-open' : ''}${hot ? ' is-hot' : ''}${isNew ? ' is-new' : ''}`}
       onPointerEnter={(e) => e.pointerType === 'mouse' && onHover(true)}
       onPointerLeave={(e) => e.pointerType === 'mouse' && onHover(false)}
     >
-      <div className="kx-event-row">
-        <div className="kx-id">
-          <span className="kx-team">{item.team}</span>
-          <div className="kx-id-main">
-            <div className="kx-id-line">
-              {subject && <span className="kx-who">{subject}</span>}
-              {item.source === 'auto' && <span className="kx-pill kx-pill-auto">Auto</span>}
-              {isNew && <span className="kx-pill kx-pill-auto">New</span>}
-              {!subject && <span className="kx-id-note">{item.note || <span className="muted">No note</span>}</span>}
+      <div className="kx-event-row" onClick={rowClick}>
+        <span className="kx-time mono">{timeText}</span>
+        <div className="kx-who-cell">
+          {repeat ? (
+            <div className="kx-who-line">
+              <span className="kx-time-inline mono">{timeText}</span>
+              <span className="kx-repeat-tag">Repeat burst</span>
+              {moved && <span className="kx-who-note">{moved}</span>}
             </div>
-            {subject && <div className="kx-id-note muted">{item.note || 'No note'}</div>}
-            <ReasonLine reason={reason} />
-            <div className="muted small mono">{clock(item.ts)}</div>
-          </div>
-        </div>
-        <div className={`kx-results${report && !current ? ' is-stale' : ''}`}>
-          {loading ? (
-            <span className="muted small">
-              {entry?.progress && entry.progress.marketsTotal > 0
-                ? `Reading Kalshi… ${entry.progress.marketsDone} of ${entry.progress.marketsTotal} markets`
-                : 'Reading Kalshi…'}
-            </span>
-          ) : report && s ? (
-            <>
-              <Mini value={bet?.side ? `Bet ${bet.side.toUpperCase()}` : 'No bet'} label={bet?.side ? `${plural(bet.lines.length, 'line', 'lines')}` : bet?.skipped ? 'skipped' : 'no clear side'} />
-              <Mini
-                value={bet?.soldPnl == null ? '–' : signed(bet.soldPnl)}
-                label={`sold ${report.windowMinutes} min after`}
-                neg={(bet?.soldPnl ?? 0) < 0}
-                pos={(bet?.soldPnl ?? 0) > 0}
-              />
-              <Mini
-                value={bet?.heldPnl == null ? (bet?.side ? 'pending' : '–') : signed(bet.heldPnl)}
-                label={bet?.heldPnl != null && bet.linesSettled < bet.lines.length ? `held, ${bet.linesSettled} of ${bet.lines.length} settled` : 'held to the end'}
-                neg={(bet?.heldPnl ?? 0) < 0}
-                pos={(bet?.heldPnl ?? 0) > 0}
-              />
-              <Mini value={`${s.marketsMoved} of ${s.marketsWithQuote}`} label="lines moved" />
-            </>
           ) : (
-            !error && <span className="muted small">Not analyzed yet</span>
-          )}
-          {(error || (report && (!current || !report.windowClosed))) && (
-            <div className="kx-results-note">
-              {error && <span className="kx-warn small">{error}</span>}
-              {report && !report.windowClosed && <span className="kx-pill kx-pill-warn">Window still open</span>}
-              {report && !current && (
-                <span className="kx-pill kx-pill-warn">
-                  {`Ran at ${cents(report.threshold)}, ${report.windowMinutes} min${report.allSeries ? ', all stats' : ''}. Run again for current settings`}
-                </span>
+            <>
+              <div className="kx-who-line">
+                <span className="kx-time-inline mono">{timeText}</span>
+                <TeamLogo team={item.team} />
+                <span className="kx-team-code">{item.team}</span>
+                {subject && <span className="kx-who">{subject}</span>}
+                {item.source === 'auto' && (
+                  <span className="kx-pill kx-pill-auto" title="Auto event: timed at the first price move">
+                    Auto
+                  </span>
+                )}
+                {isNew && <span className="kx-pill kx-pill-auto">New</span>}
+                {!subject && <span className="kx-who-note">{item.note || <span className="muted">No note</span>}</span>}
+              </div>
+              {subject && (
+                <div className="kx-who-note">
+                  {facts ? (
+                    <>
+                      {moved}
+                      {dirText && ` · ${dirText}`}
+                      {facts.espn && reason.kind !== 'injury' && <span className="kx-reason-tag">{`ESPN: ${facts.espn}`}</span>}
+                    </>
+                  ) : (
+                    item.note || 'No note'
+                  )}
+                </div>
               )}
-            </div>
+            </>
           )}
         </div>
-        <div className="kx-actions">
-          <button type="button" className="action-button" onClick={onAnalyze} disabled={loading} aria-label={`${report ? 'Run again' : 'Analyze'}: ${what}`}>
-            {loading ? 'Reading…' : report ? 'Run again' : 'Analyze'}
-          </button>
-          <button
-            type="button"
-            id={`kx-disc-${item.id}`}
-            className="kx-disclose"
-            aria-expanded={open}
-            aria-controls={reportId}
-            aria-label={`${open ? 'Hide' : 'Show'} report for ${what}`}
-            onClick={onToggle}
-          >
-            <Chevron />
-          </button>
-          <button type="button" className="action-button kx-delete" onClick={onDelete} aria-label={`Delete ${what}`}>
-            Delete
-          </button>
-        </div>
+        {showReason && (
+          <div className="kx-reason-cell" title={reason.tag ? `${reason.text} (${reason.tag})` : reason.text}>
+            <ReasonLine reason={reason} />
+          </div>
+        )}
+        <ResultSlot kind={kind} busy={busy} entry={entry} item={item} report={report} bet={bet} current={current} onAnalyze={analyze} compact={repeat} />
+        <button
+          type="button"
+          id={`kx-disc-${item.id}`}
+          ref={discRef}
+          className="kx-disclose"
+          aria-expanded={open}
+          aria-controls={open ? reportId : undefined}
+          aria-label={discLabel}
+          onClick={onToggle}
+        >
+          <Chevron />
+        </button>
       </div>
       {open && (
         <div className="kx-event-report" id={reportId}>
           {loading && <p className="muted small">Pulling candles and trades for each market…</p>}
-          {!loading && !report && !error && (
+          {!loading && !report && !error && <p className="muted small">Not analyzed yet.</p>}
+          {error && <div className="error">{error}</div>}
+          {deleteError && (
+            <div className="error" role="alert">
+              {deleteError}
+            </div>
+          )}
+          {report && !current && (
             <p className="muted small">
-              Not analyzed yet.{' '}
-              <button type="button" className="action-button" onClick={onAnalyze}>
-                Analyze
-              </button>
+              {`Ran with a ${cents(report.threshold)} move threshold and a ${report.windowMinutes} min window, ${report.allSeries ? 'all stats' : 'points only'}. Run again to use the current settings.`}
             </p>
           )}
-          {error && <div className="error">{error}</div>}
-          {report && <ReportView report={report} token={token} reason={reason} bet={bet} stake={stake} reaction={reaction} />}
+          {report && <ReportView report={report} token={token} reason={reason} bet={bet} stake={stake} reaction={reaction} head={head} />}
+          <div className="kx-ticket-actions">
+            <button
+              type="button"
+              className="action-button"
+              onClick={analyze}
+              disabled={loading}
+              aria-label={`${loading ? 'Reading' : report ? 'Run again' : error ? 'Try again' : 'Analyze'}: ${what}`}
+            >
+              {loading ? 'Reading…' : report ? 'Run again' : error ? 'Try again' : 'Analyze'}
+            </button>
+            <button type="button" className="action-button kx-delete" onClick={onDelete} aria-label={`Delete news: ${what}`}>
+              Delete
+            </button>
+          </div>
         </div>
       )}
     </li>
@@ -1079,6 +1385,14 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const [official, setOfficial] = useState<KalshiOfficialReport | null>(null)
   const [officialError, setOfficialError] = useState<string | null>(null)
   const [hotId, setHotId] = useState<number | null>(null)
+  const [filter, setFilter] = useState<'all' | ListCategory>('all')
+  const [order, setOrder] = useState<'game' | 'newest'>('game')
+  /** Rows the user acted on while a filter was on: they stay listed, with their bet open, until the filter or night changes (CR-02). */
+  const [pinned, setPinned] = useState<Set<number>>(new Set())
+  const [deleteErrors, setDeleteErrors] = useState<Record<number, string>>({})
+  /** What the visually hidden status region says: run progress, and the result of a single Analyze. Never moves focus. */
+  const [announce, setAnnounce] = useState('')
+  const watchOne = useRef<number | null>(null)
   const [rowHoverId, setRowHoverId] = useState<number | null>(null)
   const [stakeText, setStakeText] = useState('100')
   const stake = Math.min(100000, Math.max(0, Number(stakeText) || 0))
@@ -1105,6 +1419,11 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     }
   }, [news])
 
+  const changeFilter = (f: 'all' | ListCategory) => {
+    setFilter(f)
+    setPinned(new Set())
+  }
+
   // Nights, newest first. The API caps the list at 500, so the oldest night may be missing its early events.
   const nightCounts = new Map<string, number>()
   for (const n of news) nightCounts.set(nightKey(n.ts), (nightCounts.get(nightKey(n.ts)) ?? 0) + 1)
@@ -1112,8 +1431,8 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const night = pickedNight && nightCounts.has(pickedNight) ? pickedNight : (nights[0] ?? null)
   const nightNews = night ? news.filter((n) => nightKey(n.ts) === night) : []
   // "Now" by Kalshi's clock (the machine clock has been 99 minutes off before), so "tonight" flips at the right 6 AM.
-  const kalshiNowMs = Date.now() + (status.kalshiClockOffsetSeconds ?? 0) * 1000
-  const tonight = night != null && night === nightKey(new Date(kalshiNowMs).toISOString())
+  const nowByKalshi = kalshiNowMs(status.kalshiClockOffsetSeconds)
+  const tonight = night != null && night === nightKey(new Date(nowByKalshi).toISOString())
   const capped = news.length >= 500
 
   // ESPN's games, injuries and headlines for the selected night. Tonight re-reads with the page's 30 s refresh (the
@@ -1239,6 +1558,9 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     setBusy(true)
     setDone(0)
     setRunTotal(ids.length)
+    // Rows that are listed now stay listed while their category changes under the filter.
+    setPinned((p) => new Set([...p, ...visibleIds]))
+    let finished = 0
     // Two at a time: each report is itself a burst of Kalshi calls.
     let next = 0
     async function worker() {
@@ -1248,6 +1570,8 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         await fetchOne(ids[i], s)
         if (id !== run.current) return
         setDone((d) => d + 1)
+        finished++
+        if (finished % 5 === 0 || finished === ids.length) setAnnounce(`${finished} of ${ids.length} events read`)
       }
     }
     await Promise.all([worker(), worker()])
@@ -1255,6 +1579,8 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   }
 
   function analyseOne(id: number) {
+    watchOne.current = id
+    setPinned((p) => new Set(p).add(id))
     setOpen((o) => new Set(o).add(id))
     void fetchOne(id, settings)
   }
@@ -1280,15 +1606,23 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     })
   }
 
-  async function remove(item: KalshiNews, index: number) {
+  async function remove(item: KalshiNews, visible: number[]) {
     if (!window.confirm(`Delete the ${item.team} news from ${when(item.ts)}? This can't be undone.`)) return
+    setDeleteErrors((d) => {
+      if (!(item.id in d)) return d
+      const { [item.id]: _gone, ...rest } = d
+      return rest
+    })
     try {
       await deleteKalshiNews(token, item.id)
-      const next = news[index + 1] ?? news[index - 1]
-      pendingFocus.current = { gone: item.id, to: next ? next.id : 'h2' }
+      const at = visible.indexOf(item.id)
+      const next = visible[at + 1] ?? visible[at - 1]
+      pendingFocus.current = { gone: item.id, to: next != null ? next : 'h2' }
       onChange()
     } catch (e) {
-      patch(item.id, { error: errorText(e) })
+      // Its own error, shown in the opened bet: not an analysis error, so the row keeps its result and bucket (CR-07).
+      setDeleteErrors((d) => ({ ...d, [item.id]: errorText(e) }))
+      setOpen((o) => new Set(o).add(item.id))
     }
   }
 
@@ -1312,22 +1646,21 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const totalNet = sum.edge - sum.fee
 
   // The what-if bets, one per analyzed event.
-  // No player named: the report covers the whole team, and a star's absence moves teammates the other way, so one side
-  // on every line would be wrong (CR-03). The same player again while his earlier bet's window is open: the same markets
-  // would be bet twice and one outcome counted twice (CR-05).
-  const skipReason = (n: KalshiNews, r: KalshiReport): string | null => {
-    const who = subjectOf(n)
-    if (!who) return 'no player named, so no side to take'
-    const t = Date.parse(n.ts)
-    const earlier = nightNews.find(
-      (o) => o.id !== n.id && subjectOf(o) === who && Date.parse(o.ts) < t && t - Date.parse(o.ts) < r.windowMinutes * 60_000,
-    )
-    return earlier ? `${who}'s bet from ${clock(earlier.ts)} is still open` : null
+  // One repeat rule for the nesting and the skip (CR-05), over every event of the night: the same player again inside the
+  // window of an earlier anchor. Its window is that anchor's report's, else the setting. Without it the same markets would
+  // be bet twice and one outcome counted twice.
+  const repeatOf = repeatAnchors(nightNews, (a) => reports[a.id]?.report?.windowMinutes ?? settings.windowMinutes)
+  const skipReason = (n: KalshiNews): string | null => {
+    // No player named: the report covers the whole team, and a star's absence moves teammates the other way, so one side
+    // on every line would be wrong (CR-03).
+    if (!subjectOf(n)) return 'no player named, so no side to take'
+    const anchor = nightNews.find((o) => o.id === repeatOf.get(n.id))
+    return anchor ? `${subjectOf(n)}'s bet from ${clock(anchor.ts)} is still open` : null
   }
   const bets: Record<number, EventBet> = {}
   for (const n of nightNews) {
     const r = reports[n.id]?.report
-    if (r) bets[n.id] = eventBet(r, settlements, { stake, reactionSeconds: reaction, feeRate: status.takerFeeRate, skip: skipReason(n, r) })
+    if (r) bets[n.id] = eventBet(r, settlements, { stake, reactionSeconds: reaction, feeRate: status.takerFeeRate, skip: skipReason(n) })
   }
   const night$ = nightBets(Object.values(bets))
   const windowMin = analysed[0]?.windowMinutes ?? settings.windowMinutes
@@ -1353,22 +1686,93 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
       others: nightNews.filter((o) => o.id !== n.id && o.team === n.team).map((o) => ({ event: o, report: views[o.id].report })),
     })
   }
-  const nowMs = tonight && status.kalshiClockOffsetSeconds != null ? kalshiNowMs : null
+  const nowMs = tonight && status.kalshiClockOffsetSeconds != null ? nowByKalshi : null
   const nightEvents = nightNews.length
   const nightLabelText = night ? `${nightLabel(night)}${tonight ? ' (tonight)' : ''}` : ''
 
-  // Group by night, keeping the list's own order. The list only holds the selected night, so this is one group.
-  const days: { key: string; label: string; items: { n: KalshiNews; index: number }[] }[] = []
-  news.forEach((n, index) => {
-    if (nightKey(n.ts) !== night) return
-    const key = nightKey(n.ts)
-    let d = days[days.length - 1]
-    if (!d || d.key !== key) {
-      d = { key, label: dayLabel(n.ts, kalshiNowMs), items: [] }
-      days.push(d)
+  // The list: one category per event (the filter's counts and the rows come from these same maps), then the order.
+  const categories: Record<number, ListCategory> = {}
+  for (const n of nightNews) categories[n.id] = listCategory(dataState(views[n.id]), bets[n.id] ?? null)
+  const catCount = { todo: 0, bet: 0, nobet: 0 }
+  for (const n of nightNews) catCount[categories[n.id]]++
+  const shownIdList = new Set(visibleEventIds(nightNews.map((n) => n.id), categories, filter, pinned))
+  const shown = nightNews.filter((n) => shownIdList.has(n.id))
+  const head: Head = order === 'newest' ? 'h3' : 'h4'
+
+  // One Analyze landing: say what came back, in the status region. It never takes focus.
+  useEffect(() => {
+    const id = watchOne.current
+    if (id == null) return
+    const e = reports[id]
+    if (!e || e.loading) return
+    watchOne.current = null
+    const n = news.find((x) => x.id === id)
+    if (!n) return
+    const who = subjectOf(n) ?? `${n.team} team news`
+    if (e.error) {
+      setAnnounce(`Couldn't read Kalshi for ${who}`)
+      return
     }
-    d.items.push({ n, index })
-  })
+    const k = resultKind(dataState(views[id]), bets[id] ?? null)
+    const pnl = k === 'won' || k === 'lost' || k === 'even' ? `, ${signed(bets[id]?.soldPnl ?? 0)} if sold` : ''
+    setAnnounce(`Result for ${who}: ${RESULT_BADGE[k] ?? 'read'}${pnl}`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when a report lands; views and bets are derived from it
+  }, [reports])
+
+  type Block = { key: string; title: string | null; rows: { n: KalshiNews; repeat: boolean }[] }
+  const blocks: Block[] = []
+  if (order === 'newest') {
+    blocks.push({ key: 'flat', title: null, rows: [...shown].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).map((n) => ({ n, repeat: false })) })
+  } else {
+    for (const g of buildGroups(shown, ctx?.games ?? null)) {
+      const events = g.teams.flatMap((t) => t.events).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+      // A repeat burst (the same map the skip reads): a slim row under its anchor, but only when the anchor is listed here
+      // too. Under a filter that hides the anchor the repeat is drawn full size, so it still says who and what.
+      const inGroup = new Set(events.map((e) => e.id))
+      const anchors: KalshiNews[] = []
+      const repeatsOf = new Map<number, KalshiNews[]>()
+      for (const n of events) {
+        const first = repeatOf.get(n.id)
+        if (first != null && inGroup.has(first)) repeatsOf.set(first, [...(repeatsOf.get(first) ?? []), n])
+        else anchors.push(n)
+      }
+      blocks.push({
+        key: g.key,
+        title: g.title,
+        rows: anchors.flatMap((a) => [{ n: a, repeat: false }, ...(repeatsOf.get(a.id) ?? []).map((n) => ({ n, repeat: true }))]),
+      })
+    }
+  }
+  const visibleIds = blocks.flatMap((b) => b.rows.map((r) => r.n.id))
+  const filters: { key: 'all' | ListCategory; label: string; count: number }[] = [
+    { key: 'all', label: 'All', count: nightNews.length },
+    { key: 'todo', label: 'To do', count: catCount.todo },
+    { key: 'bet', label: 'Bets', count: catCount.bet },
+    { key: 'nobet', label: 'No bet', count: catCount.nobet },
+  ]
+  const renderRow = (n: KalshiNews, repeat: boolean) => (
+    <EventRow
+      key={n.id}
+      item={n}
+      entry={reports[n.id]}
+      settings={settings}
+      isNew={n.id > seenMaxId.current}
+      open={open.has(n.id)}
+      repeat={repeat}
+      reason={reasons[n.id]}
+      hot={hotId === n.id}
+      token={token}
+      bet={bets[n.id] ?? null}
+      stake={stake}
+      reaction={reaction}
+      head={head}
+      deleteError={deleteErrors[n.id] ?? null}
+      onHover={(on) => setRowHoverId(on ? n.id : null)}
+      onToggle={() => toggle(n.id)}
+      onAnalyze={() => analyseOne(n.id)}
+      onDelete={() => void remove(n, visibleIds)}
+    />
+  )
 
   const thr = Math.round(settings.threshold * 100)
   const runButton = (
@@ -1389,12 +1793,21 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   return (
     <>
     <section className="panel kx-bets" aria-labelledby="kx-bets-h">
+      <div className="visually-hidden" role="status" aria-live="polite">
+        {announce}
+      </div>
       <div className="panel-head">
         <h2 id="kx-bets-h">If we&rsquo;d bet on the news</h2>
         {nights.length > 0 && night && (
           <label className="kx-field kx-night">
             Night
-            <select value={night} onChange={(e) => setPickedNight(e.target.value)}>
+            <select
+              value={night}
+              onChange={(e) => {
+                setPickedNight(e.target.value)
+                setPinned(new Set())
+              }}
+            >
               {nights.map((k, i) => (
                 <option key={k} value={k}>
                   {`${nightLabel(k)} · ${plural(nightCounts.get(k) ?? 0, 'event', 'events')}${capped && i === nights.length - 1 ? ' (may be incomplete)' : ''}`}
@@ -1441,7 +1854,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         </>
       ) : night$.bets === 0 ? (
         <>
-          <p className="kx-bet-lede">{`None of the ${plural(analysed.length, 'analyzed event', 'analyzed events')} pointed one way clearly enough to bet.`}</p>
+          <p className="kx-bet-lede">{`None of the ${plural(analysed.length, 'analyzed event', 'analyzed events')} produced a bet.`}</p>
           {analysed.length < nightEvents && runButton}
         </>
       ) : (
@@ -1449,21 +1862,31 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
           <div className="kx-bet-answer">
             <div className="kx-bet-big">
               <div className={`us-big mono ${night$.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}`}>{night$.soldEvents ? signed(night$.soldPnl) : '–'}</div>
-              <div className="kx-bet-label">{`if we sold ${windowMin} minutes later${mixedWindows ? ' (some ran with another window)' : ''}`}</div>
-              <div className="muted small">{night$.soldEvents ? `won ${night$.soldWins} of ${plural(night$.soldEvents, 'bet', 'bets')}` : 'waiting on open windows or settlements'}
-                {rodeLines > 0 && `; ${plural(rodeLines, 'line', 'lines')} had nothing to sell into, so held`}</div>
+              <div className="kx-bet-label">{`if sold ${windowMin} min after${mixedWindows ? ' (some ran with another window)' : ''}`}</div>
+              {night$.soldEvents > 0 ? (
+                <div className="kx-record" role="group" aria-label="Record if sold">
+                  <span className="kx-pill kx-pill-on">{`${night$.soldWins} won`}</span>
+                  <span className="kx-pill kx-pill-loss">{`${night$.soldLosses} lost`}</span>
+                  {night$.soldEven > 0 && <span className="kx-pill">{`${night$.soldEven} even`}</span>}
+                  {night$.bets > night$.soldEvents && <span className="kx-pill">{`${night$.bets - night$.soldEvents} open`}</span>}
+                </div>
+              ) : (
+                <div className="muted small">waiting on open windows or settlements</div>
+              )}
+              {rodeLines > 0 && <div className="muted small">{`${plural(rodeLines, 'line', 'lines')} had no buyer, so held`}</div>}
             </div>
             <div className="kx-bet-big">
               <div className={`us-big mono ${night$.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}`}>{night$.heldEvents ? signed(night$.heldPnl) : '–'}</div>
-              <div className="kx-bet-label">if we held until Kalshi settled</div>
+              <div className="kx-bet-label">if held to settlement</div>
               <div className="muted small">
-                {night$.heldEvents ? `won ${night$.heldWins} of ${plural(night$.heldEvents, 'bet', 'bets')}` : 'nothing settled yet'}
+                {night$.heldEvents ? `${night$.heldWins} of ${plural(night$.heldEvents, 'bet', 'bets')} won if held` : 'not settled yet'}
                 {night$.heldPending > 0 && `, ${night$.heldPending} still waiting`}
               </div>
             </div>
             <div className="kx-bet-big">
               <div className="us-big mono">{money(night$.staked)}</div>
               <div className="kx-bet-label">{`staked on ${plural(night$.bets, 'bet', 'bets')}`}</div>
+              {night$.soldEvents === night$.bets && <div className="muted small mono">{`${money(night$.staked + night$.soldPnl)} returned if sold`}</div>}
               <div className="muted small">
                 {`${analysed.length} of ${nightEvents} events worked out`}
                 {night$.noSide > 0 && `, ${night$.noSide} with no clear side`}
@@ -1472,16 +1895,16 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
             </div>
           </div>
           <p className="kx-bet-lede">
-            {`Each bet: ${money(stake)} split across the player's lines, ${reactionText(reaction)} after the news, on the side the prices then moved toward.`}
+            {`Each bet: ${money(stake)} split across the player's lines, ${reactionText(reaction)} after the news, on the side the prices then moved toward. The side is read from that move, so this is a replay with hindsight.`}
           </p>
           {scalarLines > 0 && (
             <p className="kx-warn small">
-              {`${plural(scalarLines, 'line', 'lines')} settled at a "fair price" because the player didn't play. That is Kalshi's rule, so a bet on "he's out" only pays if you sell before the game.`}
+              {`${plural(scalarLines, 'line', 'lines')} settled at a "fair price" because the player didn't play. That is Kalshi's rule, so a bet on "he's out" pays that fair price, not the full payout.`}
             </p>
           )}
           {autoEvents > 0 && (
             <p className="muted small">
-              {`${plural(autoEvents, 'bet is', 'bets are')} on automatic events, which have no tweet time: the clock starts at the first price move. You'd only be that quick if you saw the news before the market moved.`}
+              {`${plural(autoEvents, 'bet is', 'bets are')} on Auto events, which have no tweet time: the clock starts at the first price move. You'd only be that quick if you saw the news before the market moved.`}
             </p>
           )}
           {settleError && <p className="kx-warn small">{`Couldn't read Kalshi's settlements: ${settleError}`}</p>}
@@ -1522,7 +1945,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
           Logged news
         </h2>
         <span className="kx-head-side">
-          <span className="muted small">{plural(news.length, 'event', 'events')}</span>
+          <span className="muted small">{night ? `${plural(nightNews.length, 'event', 'events')} on ${nightLabelText}` : plural(0, 'event', 'events')}</span>
           <button type="button" className={`chip${logOpen ? ' on' : ''}`} aria-expanded={logOpen} onClick={() => setLogOpen((v) => !v)}>
             Log news by hand
           </button>
@@ -1579,6 +2002,29 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         </div>
       )}
 
+      {night && nightNews.length > 0 && (
+        <div className="kx-list-controls">
+          <div className="segmented sm" role="group" aria-label="Show events">
+            {filters.map((f) => (
+              <button key={f.key} type="button" className={`segment${filter === f.key ? ' on' : ''}`} aria-pressed={filter === f.key} onClick={() => changeFilter(f.key)}>
+                {`${f.label} ${f.count}`}
+              </button>
+            ))}
+          </div>
+          <div className="segmented sm" role="group" aria-label="Order events">
+            <button type="button" className={`segment${order === 'game' ? ' on' : ''}`} aria-pressed={order === 'game'} onClick={() => setOrder('game')}>
+              By game
+            </button>
+            <button type="button" className={`segment${order === 'newest' ? ' on' : ''}`} aria-pressed={order === 'newest'} onClick={() => setOrder('newest')}>
+              Newest first
+            </button>
+          </div>
+        </div>
+      )}
+      {night && nightNews.length > 0 && (
+        <p className="muted small kx-whatif">Each result is a what-if bet, not a real one. See how the bet is worked out above.</p>
+      )}
+
       <details className="kx-settings">
         <summary>
           {`A move is ${thr}¢ or more, within ${settings.windowMinutes} min each side of the news, ${settings.allSeries ? 'all stats' : 'points markets only'} when no player is named. `}
@@ -1620,34 +2066,57 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
 
       {news.length === 0 ? (
         <p className="us-empty muted small">Nothing logged yet. When a beat writer posts injury or lineup news, log it above.</p>
+      ) : shown.length === 0 ? (
+        <p className="us-empty muted small">
+          No events match.{' '}
+          <button type="button" className="chip" onClick={() => changeFilter('all')}>
+            Show all
+          </button>
+        </p>
       ) : (
-        days.map((d) => (
-          <div key={d.key}>
-            <h3 className="kx-day">{d.label}</h3>
-            <ul className="row-list kx-events">
-              {d.items.map(({ n, index }) => (
-                <EventRow
-                  key={n.id}
-                  item={n}
-                  entry={reports[n.id]}
-                  settings={settings}
-                  isNew={n.id > seenMaxId.current}
-                  open={open.has(n.id)}
-                  reason={reasons[n.id]}
-                  hot={hotId === n.id}
-                  token={token}
-                  bet={bets[n.id] ?? null}
-                  stake={stake}
-                  reaction={reaction}
-                  onHover={(on) => setRowHoverId(on ? n.id : null)}
-                  onToggle={() => toggle(n.id)}
-                  onAnalyze={() => analyseOne(n.id)}
-                  onDelete={() => void remove(n, index)}
-                />
-              ))}
-            </ul>
-          </div>
-        ))
+        blocks.map((b) => {
+          const list = <ul className="row-list kx-events">{b.rows.map((r) => renderRow(r.n, r.repeat))}</ul>
+          if (b.title == null) return <div key={b.key}>{list}</div>
+          const ids = b.rows.map((r) => r.n.id)
+          const gsum = nightBets(ids.map((id) => bets[id]).filter((x): x is EventBet => !!x))
+          const todo = ids.filter((id) => categories[id] === 'todo').length
+          const headId = `kx-game-${b.key}-h`
+          return (
+            <section key={b.key} className="kx-game-group" aria-labelledby={headId}>
+              <h3 className="kx-game-head" id={headId}>
+                {b.title}
+              </h3>
+              <p className="kx-game-sum" title="Only bets with every line sold (if sold) or settled (if held) are in these sums">
+                {[
+                  gsum.bets > 0 && <span key="b">{plural(gsum.bets, 'bet', 'bets')}</span>,
+                  gsum.soldEvents > 0 && (
+                    <span key="s">
+                      if sold <span className={gsum.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(gsum.soldPnl)}</span>
+                      {gsum.soldEvents < gsum.bets && ` on ${plural(gsum.soldEvents, 'bet', 'bets')}`}
+                    </span>
+                  ),
+                  gsum.heldEvents > 0 && (
+                    <span key="h">
+                      if held <span className={gsum.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(gsum.heldPnl)}</span>
+                      {gsum.heldEvents < gsum.bets && ` on ${plural(gsum.heldEvents, 'bet', 'bets')}`}
+                    </span>
+                  ),
+                  gsum.skipped > 0 && <span key="k">{`${gsum.skipped} skipped`}</span>,
+                  todo > 0 && <span key="t">{`${todo} to do`}</span>,
+                ]
+                  .filter(Boolean)
+                  .map((x, i) => (
+                    <span key={i}>
+                      {i > 0 && ' · '}
+                      {x}
+                    </span>
+                  ))}
+                {gsum.bets === 0 && todo === 0 && gsum.skipped === 0 && <span className="muted">No bets</span>}
+              </p>
+              {list}
+            </section>
+          )
+        })
       )}
     </section>
     </>
@@ -1738,6 +2207,7 @@ export default function AdminKalshi() {
     <div className="content kx-page">
       {header}
       {error && <div className="error">{error}</div>}
+      {status && <DetectorAlert status={status} nowMs={kalshiNowMs(status.kalshiClockOffsetSeconds)} />}
       {!status && !error && <p className="muted">Loading&hellip;</p>}
       {status && news && (
         <>

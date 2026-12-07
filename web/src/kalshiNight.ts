@@ -1,3 +1,4 @@
+import { pnlKind, type EventBet } from './kalshiBets'
 import type {
   KalshiContext,
   KalshiContextGame,
@@ -94,6 +95,20 @@ export function directionFromRows(rows: KalshiMarketRow[]): Direction {
 export function directionFromNote(note: string): Direction | null {
   const m = /\((\d+) down, (\d+) up,(?: (\d+) widened, (\d+) flat,)? (\d+) pulled\)/.exec(note)
   return m ? { down: Number(m[1]), up: Number(m[2]), widened: Number(m[3] ?? 0), flat: Number(m[4] ?? 0), pulled: Number(m[5]) } : null
+}
+
+/**
+ * The facts in an auto note, for the row's second line: "Auto: Trey Lyles props down: 8 of 18 repriced (...). ESPN:
+ * Questionable (ankle)" gives moved 8, of 18, espn "Questionable (ankle)". The first note format wrote "Auto: 8 of 18
+ * Trey Lyles props repriced". A note someone typed gives null.
+ */
+export function noteFacts(note: string | null | undefined): { moved: number; of: number; espn: string | null } | null {
+  if (!note) return null
+  const m = /^Auto: .*?: (\d+) of (\d+) repriced/.exec(note) ?? /^Auto: (\d+) of (\d+) .+? props repriced/.exec(note)
+  if (!m) return null
+  // [\s\S], not `.`: an ESPN comment can carry a line break, and `.` would stop there and drop the tag (CR-08).
+  const e = /\. ESPN: ([\s\S]+)$/.exec(note)
+  return { moved: Number(m[1]), of: Number(m[2]), espn: e ? e[1].replace(/\s+/g, ' ').trim() : null }
 }
 
 /**
@@ -568,6 +583,22 @@ export function markState(v: EventView | undefined): MarkState {
   return v.report.windowClosed ? 'analyzed' : 'window-open'
 }
 
+/**
+ * The state by the DATA: what a kept report says, ignoring a re-run in flight or a failed re-run. The row's bucket and
+ * result follow this; "Reading" and "Couldn't read Kalshi" are extra marks beside it (CR-01). With no report at all it is
+ * markState itself.
+ */
+export function dataState(v: EventView | undefined): MarkState {
+  if (v?.report) return markState({ ...v, loading: false, error: null })
+  return markState(v)
+}
+
+/** The in-flight or failed re-run on an event that still has its report; null when there is nothing extra to show. */
+export function busyMark(v: EventView | undefined): 'analyzing' | 'error' | null {
+  if (!v?.report) return null
+  return v.error ? 'error' : v.loading ? 'analyzing' : null
+}
+
 export type Fact = { k: string; v: string; neg?: boolean }
 
 /** The label: value lines shown for a mark (tooltip and touch strip). */
@@ -578,7 +609,7 @@ export function eventFacts(n: KalshiNews, v: EventView | undefined, reason: Reas
   const r = v?.report
   if (r) {
     const s = r.summary
-    facts.push({ k: 'Moved', v: `${s.marketsMoved} of ${s.marketsWithQuote} quoted markets` })
+    facts.push({ k: 'Moved', v: `${s.marketsMoved} of ${s.marketsWithQuote} lines moved` })
     const firstMoved = r.rows.find((x) => !x.problem && x.delayHighSeconds != null)
     facts.push({
       k: 'Old quote held',
@@ -601,4 +632,91 @@ export function eventFacts(n: KalshiNews, v: EventView | undefined, reason: Reas
   }
   if (inGameWindow(Date.parse(n.ts), game)) facts.push({ k: 'Note', v: 'Logged after tip-off.' })
   return facts
+}
+
+// ---- The list as a bet history: one result per row ----------------------------------------------
+
+/**
+ * What a row's result slot says (claude/kalshi-ticket-list.md). 'open' is a bet whose sell-ending is not fully known yet
+ * (window still open, or some line neither sold nor settled). The Won/Lost badge follows the SOLD ending, like the bet
+ * panel's lead number.
+ */
+export type ResultKind = 'todo' | 'analyzing' | 'error' | 'open' | 'won' | 'lost' | 'even' | 'skipped' | 'noside' | 'nobuy'
+
+export function resultKind(state: MarkState, bet: EventBet | null): ResultKind {
+  if (state === 'none') return 'todo'
+  // Only an event with no bet to show is "reading" or "couldn't read"; one with a kept bet keeps its result.
+  if (state === 'analyzing' && !bet) return 'analyzing'
+  if (state === 'error' && !bet) return 'error'
+  if (!bet || (!bet.side && !bet.skipped)) return 'noside'
+  if (bet.skipped) return 'skipped'
+  if (!bet.side) return 'noside'
+  if (bet.lines.length === 0) return 'nobuy'
+  if (state === 'window-open' || bet.soldPnl == null || bet.linesSold < bet.lines.length) return 'open'
+  // The cent-rounded rule nightBets counts won / lost / even with.
+  return pnlKind(bet.soldPnl)
+}
+
+export const RESULT_BADGE: Record<ResultKind, string | null> = {
+  todo: null,
+  // No badge while the progress bar shows.
+  analyzing: null,
+  error: "Couldn't read Kalshi",
+  open: 'Open',
+  won: 'Won if sold',
+  lost: 'Lost if sold',
+  even: 'Even if sold',
+  skipped: 'Skipped',
+  noside: 'No clear side',
+  nobuy: 'Nothing to buy',
+}
+
+/** The filter strip's three buckets. One function, so a count and the rows it counts cannot disagree. */
+export type ListCategory = 'todo' | 'bet' | 'nobet'
+
+export function listCategory(state: MarkState, bet: EventBet | null): ListCategory {
+  // The bucket follows the data (CR-01): only an event with no report at all is "to do".
+  if (state === 'none') return 'todo'
+  if (!bet && (state === 'error' || state === 'analyzing')) return 'todo'
+  return bet && bet.side && !bet.skipped && bet.lines.length > 0 ? 'bet' : 'nobet'
+}
+
+/**
+ * Which events are repeat bursts, and of which event. One rule for the nesting and the skip (CR-05): an event is a repeat
+ * when the same player already has an earlier ANCHOR on this night and the event falls inside that anchor's window. The
+ * window is the anchor's report's when it has one, else the page's setting (`windowMinutesOf`). Anchored, not chained:
+ * events at 0 / 25 / 50 min with a 30 min window make 25 a repeat of 0 and 50 an anchor of its own, since 0's bet is long
+ * closed. Pass every event of the night, not the filtered rows. Returns repeat id -> anchor id.
+ */
+export function repeatAnchors(events: KalshiNews[], windowMinutesOf: (anchor: KalshiNews) => number): Map<number, number> {
+  const sorted = [...events].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts) || a.id - b.id)
+  const anchors: KalshiNews[] = []
+  const out = new Map<number, number>()
+  for (const n of sorted) {
+    const who = subjectOf(n)
+    const first = who
+      ? anchors.find((o) => subjectOf(o) === who && Date.parse(n.ts) - Date.parse(o.ts) < windowMinutesOf(o) * 60_000)
+      : undefined
+    if (first) out.set(n.id, first.id)
+    else anchors.push(n)
+  }
+  return out
+}
+
+/**
+ * The ids the list shows: the filter's bucket plus any row the user acted on while the filter was on (`pinned`), so
+ * Analyze or Run again does not take the row, its bet and the keyboard focus away from under them (CR-02).
+ */
+export function visibleEventIds(
+  ids: number[],
+  categories: Record<number, ListCategory>,
+  filter: 'all' | ListCategory,
+  pinned: ReadonlySet<number>,
+): number[] {
+  return ids.filter((id) => filter === 'all' || categories[id] === filter || pinned.has(id))
+}
+
+/** Now by Kalshi's clock: the machine clock has been 99 minutes off before. One place, so the page and its alert agree (CR-10). */
+export function kalshiNowMs(offsetSeconds: number | null | undefined, machineNowMs: number = Date.now()): number {
+  return machineNowMs + (offsetSeconds ?? 0) * 1000
 }

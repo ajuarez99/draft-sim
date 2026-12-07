@@ -5322,8 +5322,14 @@ export type KalshiPollerStatus = {
 export type KalshiDetectorStatus = {
   running: boolean
   tickSeconds: number
+  /** Last attempt, failed or not. */
   lastTickAt: string | null
+  /** Last check that got through. */
+  lastOkAt: string | null
   lastError: string | null
+  /** First failure of the current run of failed checks; null once one works. */
+  failingSince: string | null
+  failedChecks: number
   preGameGames: string[]
   unmatchedKalshiTeams: string[]
   marketsWatched: number

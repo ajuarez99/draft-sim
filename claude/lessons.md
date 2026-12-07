@@ -1373,3 +1373,37 @@ null, and null read as "can't tell", but an empty sell side usually means the po
 those rows out of a P&L: value them (here, the line is held to settlement) and count them. Same review: a list in a
 GET query string hits Tomcat's 8 KB header limit at about 200 Kalshi tickers, a limit only real data volumes show
 (claude/kalshi-what-if-bets-code-review.md CR-01, CR-02, 2026-12-07).
+
+## 74. A background job that fails closed needs an alarm where the reader looks, and a "fix" needs running first
+
+Prod's Kalshi news detector failed every 10 s check from about Dec 3 to Dec 7, 2026 (ESPN's scoreboard answered 403), so
+the page simply stopped getting news. A failing tick is skipped on purpose (it fails closed), but the only sign was one
+line in a panel below the whole event list, and its "last check" time stayed fresh because failures set it too. Now:
+the status carries `failingSince`/`lastOkAt`, the page shows a red alert at the top after 2 minutes of failure, ESPN
+calls back off 30 s → 15 min after a refusal, and the log line repeats only when the error changes.
+
+The first hardening guess, a polite crawler User-Agent ("… +https://www.ballknowers.co"), was itself what ESPN blocks:
+a run against the real host got 403 for any agent with a "+https://" URL or "bot", and 200 for Java's default (which
+prod was already sending). So prod's block wasn't about the agent at all. Running the guessed fix against the real
+host is the only reason it didn't ship.
+
+Amended after review (2026-12-07, claude/kalshi-ticket-list-code-review.md CR-03): the first backoff was shared by every
+ESPN endpoint and armed on any 5xx, so a 502 from a page-only call (/news) silenced the detector's scoreboard read. Share
+a backoff across endpoints only for host-level refusals (403/429), and let a job fall back to its last good answer for a
+bounded time while blocked.
+
+## 75. An in-progress state must not replace the result when sorting into buckets
+
+The Kalshi bet list sorted each event by its UI state first ("Reading", "Couldn't read") and its bet second, while the
+night and game totals summed bets straight from the kept report. Re-running an analyzed event, or a re-run that failed,
+left it counted as a bet in the totals but listed under "Not analyzed" with the row saying "Reading": two views of one
+event disagreeing, permanently after a failure. Sort by the data; show work in progress as an extra mark beside the
+result (claude/kalshi-ticket-list-code-review.md CR-01, 2026-12-07).
+
+## 76. A green unit suite says nothing about whether Spring can build the bean
+
+The Kalshi fix pass gave `EspnNbaClient` a second, package-private constructor (taking a clock) so a test could inject
+time. 91 of 91 Kalshi tests passed (they `new` the client directly) and `bootRun` then died at startup: "No default
+constructor found", because with two constructors and none marked `@Autowired`, Spring doesn't pick one. Every page and
+the detector were down. Adding a test-only constructor to a `@Component` needs `@Autowired` on the real one, and the
+check that catches it is starting the app, not the suite (2026-12-07).

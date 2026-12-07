@@ -71,6 +71,15 @@ export type EventBet = {
   linesScalar: number
 }
 
+/**
+ * Won, lost or even, decided on the cent-rounded value: lines worth +0.1, +0.2, -0.3 sum to 5.6e-17 in floats and print
+ * as $0.00, so that is even, not won. The one place every count and badge asks (CR-06).
+ */
+export function pnlKind(pnl: number): 'won' | 'lost' | 'even' {
+  const c = Math.round(pnl * 100)
+  return c > 0 ? 'won' : c < 0 ? 'lost' : 'even'
+}
+
 const mid = (bid: number | null, ask: number | null) => (bid != null && ask != null ? (bid + ask) / 2 : null)
 
 /** Kalshi-style fee for one trade: rate × p × (1 − p) per contract, rounded up to the cent. */
@@ -202,6 +211,9 @@ export type NightBets = {
   soldEvents: number
   soldPnl: number
   soldWins: number
+  /** soldWins + soldLosses + soldEven === soldEvents. A sale that returned exactly the stake is even. */
+  soldLosses: number
+  soldEven: number
   /** Events whose every line has settled, and their total. */
   heldEvents: number
   heldPnl: number
@@ -222,6 +234,8 @@ export function nightBets(bets: EventBet[]): NightBets {
     soldEvents: 0,
     soldPnl: 0,
     soldWins: 0,
+    soldLosses: 0,
+    soldEven: 0,
     heldEvents: 0,
     heldPnl: 0,
     heldWins: 0,
@@ -244,12 +258,15 @@ export function nightBets(bets: EventBet[]): NightBets {
     if (b.soldPnl != null && b.linesSold === b.lines.length) {
       out.soldEvents++
       out.soldPnl += b.soldPnl
-      if (b.soldPnl > 0) out.soldWins++
+      const k = pnlKind(b.soldPnl)
+      if (k === 'won') out.soldWins++
+      else if (k === 'lost') out.soldLosses++
+      else out.soldEven++
     }
     if (b.heldPnl != null && b.linesSettled === b.lines.length) {
       out.heldEvents++
       out.heldPnl += b.heldPnl
-      if (b.heldPnl > 0) out.heldWins++
+      if (pnlKind(b.heldPnl) === 'won') out.heldWins++
     } else {
       out.heldPending++
     }

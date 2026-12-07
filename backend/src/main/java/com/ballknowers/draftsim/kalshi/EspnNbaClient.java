@@ -2,6 +2,7 @@ package com.ballknowers.draftsim.kalshi;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.ArrayList;
 
 /**
@@ -39,6 +41,12 @@ public class EspnNbaClient {
     private static final Duration HEADLINES_CACHE = Duration.ofSeconds(120);
     /** A past night's scoreboard no longer changes, so it is kept long. ARBITRARY: hand-set. */
     private static final Duration PAST_SCOREBOARD_CACHE = Duration.ofHours(6);
+    /**
+     * How long {@link #games} may serve its last good read when the scoreboard is blocked or fails. ARBITRARY: hand-set.
+     * Tip times do not move and a game goes pre -> in at most once, so a short-stale map is nearly right; a long-stale
+     * one is not.
+     */
+    static final Duration GAMES_FALLBACK = Duration.ofMinutes(10);
 
     /**
      * ESPN abbreviation -> Kalshi code, only where they differ. NO/SA/WSH were confirmed against both feeds on
@@ -48,6 +56,17 @@ public class EspnNbaClient {
     static final Map<String, String> ESPN_TO_KALSHI = Map.of(
             "NO", "NOP", "SA", "SAS", "WSH", "WAS", "GS", "GSW", "NY", "NYK", "UTAH", "UTA");
 
+    /*
+     * No custom User-Agent, on purpose. Measured 2026-12-07 against /scoreboard: Java's default and a browser string get
+     * 200; any agent carrying a crawler-style "+https://…" URL (or "bot") gets 403. A first fix added exactly such an
+     * agent and broke the detector locally. Prod's 403s (Dec 3-7) came with Java's default agent, so they were not about
+     * the agent: most likely the Railway address. RefusalBackoff is what stops the hammering.
+     */
+
+    /** Shared by every ESPN call: one refused endpoint means the host is refusing us. */
+    private final RefusalBackoff backoff = new RefusalBackoff();
+    /** The wall clock for the backoff; a test passes its own. */
+    private final Supplier<Instant> clock;
     private final String base;
     private final HttpClient http;
     private final ObjectMapper mapper;
@@ -72,10 +91,17 @@ public class EspnNbaClient {
     /** One ESPN NBA news item. {@code description}, {@code published} and {@code link} can be null. */
     public record Headline(String headline, String description, Instant published, String link) {}
 
+    /** The test constructor below takes a clock; with two constructors Spring must be told which one, or the app won't start. */
+    @Autowired
     public EspnNbaClient(@Value("${draftsim.kalshi.espn-base-url:https://site.api.espn.com/apis/site/v2/sports/basketball/nba}") String base,
                          ObjectMapper mapper) {
+        this(base, mapper, Instant::now);
+    }
+
+    EspnNbaClient(String base, ObjectMapper mapper, Supplier<Instant> clock) {
         this.base = base;
         this.mapper = mapper;
+        this.clock = clock;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     }
 
@@ -88,11 +114,27 @@ public class EspnNbaClient {
         if (c != null && c.at().plus(CACHE).isAfter(now)) return c.value();
         Map<String, Game> out = new HashMap<>();
         LocalDate today = now.atZone(ET).toLocalDate();
-        for (LocalDate d : List.of(today, today.plusDays(1))) {
-            out.putAll(parseScoreboard(get("/scoreboard?dates=" + d.format(ESPN_DATE))));
+        try {
+            for (LocalDate d : List.of(today, today.plusDays(1))) {
+                out.putAll(parseScoreboard(get("/scoreboard?dates=" + d.format(ESPN_DATE))));
+            }
+        } catch (IOException | RuntimeException e) {
+            // Blocked or failing: run on the last good read for a while rather than watch nothing.
+            if (c != null && c.at().plus(GAMES_FALLBACK).isAfter(now)) return startedByNow(c.value(), now);
+            throw e;
         }
         games = new Cached<>(now, Map.copyOf(out));
         return games.value();
+    }
+
+    /**
+     * A stale map with every game whose tip has passed marked as started, so the detector still fails closed: it never
+     * watches a game that has tipped off because the read that said "pre" is a few minutes old.
+     */
+    private static Map<String, Game> startedByNow(Map<String, Game> stale, Instant now) {
+        Map<String, Game> out = new HashMap<>();
+        stale.forEach((k, g) -> out.put(k, g.preGame() && !g.tip().isAfter(now) ? new Game(g.eventSuffix(), g.away(), g.home(), g.tip(), "in") : g));
+        return Map.copyOf(out);
     }
 
     /**
@@ -208,11 +250,16 @@ public class EspnNbaClient {
     }
 
     private JsonNode get(String path) throws IOException {
+        String wait = backoff.blocked(clock.get());
+        if (wait != null) throw new IOException("ESPN " + wait);
         HttpRequest req = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(15))
                 .header("Accept", "application/json").GET().build();
         try {
             HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() / 100 != 2) throw new IOException("ESPN answered " + res.statusCode() + " for " + path);
+            int code = res.statusCode();
+            if (RefusalBackoff.isRefusal(code)) backoff.refused(code, clock.get());
+            if (code / 100 != 2) throw new IOException("ESPN answered " + code + " for " + path);
+            backoff.succeeded();
             return mapper.readTree(res.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

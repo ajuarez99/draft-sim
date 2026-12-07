@@ -47,13 +47,23 @@ public class KalshiNewsDetector {
     private ScheduledFuture<?> task;
     private Instant lastTickAt;
     private String lastError;
+    /** Last tick that got through. lastTickAt is set on failures too, so it can't say whether anything works. */
+    private Instant lastOkAt;
+    /** First failure of the current run of failed ticks; null while the last tick worked. */
+    private Instant failingSince;
+    private long failedChecks;
     private List<String> preGameEvents = List.of();
     private List<String> unmatchedKalshiTeams = List.of();
     private int marketsWatched;
     private long detections;
     private Instant lastDetectionAt;
 
-    public record Status(boolean running, int tickSeconds, Instant lastTickAt, String lastError, List<String> preGameGames,
+    /**
+     * {@code failingSince}/{@code failedChecks}: the current run of failed ticks (null/0 once one works), so the page
+     * can tell a blip from a detector that has logged nothing for days (prod, 2026-12-03 to 12-07).
+     */
+    public record Status(boolean running, int tickSeconds, Instant lastTickAt, Instant lastOkAt, String lastError,
+                         Instant failingSince, long failedChecks, List<String> preGameGames,
                          List<String> unmatchedKalshiTeams, int marketsWatched, int tickersTracked, long detections,
                          Instant lastDetectionAt, String windowSeconds, String threshold, int minMarkets, double minShare,
                          long cooldownMinutes) {}
@@ -83,6 +93,9 @@ public class KalshiNewsDetector {
         if (task != null) {
             task.cancel(false);
             task = null;
+            // Paused time is not failed time: after Resume the alert must count from the first failing check, not from before the pause.
+            failingSince = null;
+            failedChecks = 0;
             log.info("Kalshi news detector stopped");
         }
         return statusLocked();
@@ -93,7 +106,7 @@ public class KalshiNewsDetector {
     }
 
     private Status statusLocked() {
-        return new Status(task != null, TICK_SECONDS, lastTickAt, lastError, preGameEvents, unmatchedKalshiTeams,
+        return new Status(task != null, TICK_SECONDS, lastTickAt, lastOkAt, lastError, failingSince, failedChecks, preGameEvents, unmatchedKalshiTeams,
                 marketsWatched, detector.tracked(), detections, lastDetectionAt,
                 Long.toString(BurstDetector.WINDOW.toSeconds()), BurstDetector.THRESHOLD.toPlainString(),
                 BurstDetector.MIN_MARKETS, BurstDetector.MIN_SHARE, BurstDetector.COOLDOWN.toMinutes());
@@ -103,11 +116,16 @@ public class KalshiNewsDetector {
         try {
             tick();
         } catch (RuntimeException | IOException e) {
+            boolean changed;
             synchronized (this) {
+                changed = !java.util.Objects.equals(lastError, e.getMessage());
                 lastError = e.getMessage();
                 lastTickAt = kalshi.now();
+                if (failingSince == null) failingSince = lastTickAt;
+                failedChecks++;
             }
-            log.warn("Kalshi news detector tick failed: {}", e.getMessage());
+            // Only when the error changes: a 10 s tick repeating one refusal filled prod's logs with ~360 lines an hour.
+            if (changed) log.warn("Kalshi news detector tick failed: {}", e.getMessage());
         }
     }
 
@@ -148,7 +166,10 @@ public class KalshiNewsDetector {
         }
         synchronized (this) {
             lastTickAt = ts;
+            lastOkAt = ts;
             lastError = null;
+            failingSince = null;
+            failedChecks = 0;
             preGameEvents = List.copyOf(pre);
             unmatchedKalshiTeams = List.copyOf(unmatched);
             marketsWatched = watched;

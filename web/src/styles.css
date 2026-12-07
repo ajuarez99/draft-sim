@@ -7659,14 +7659,20 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-games { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
 .kx-game { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line); }
 .kx-warn { color: var(--down); margin: 4px 0; }
+/* Detector on but failing (DetectorAlert): above everything, because a silent detector means an empty night. */
+.kx-alert {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--text);
+}
+.kx-alert strong { color: var(--danger); }
 .kx-sub { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
 .kx-sub.kx-sub-inline { display: inline-block; min-width: 3.2em; }
 .kx-report-line { margin: 4px 0 10px; }
 .kx-nowrap { white-space: nowrap; }
-.kx-team {
-  display: inline-grid; place-items: center; min-width: 48px; height: 32px; border-radius: 8px; font-weight: 700;
-  background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand); font-size: 13px; flex-shrink: 0;
-}
 
 /* Pills. A state pill (`.kx-state`) carries a dot: filled when on, a hollow ring when off or paused. */
 .kx-pill {
@@ -7680,6 +7686,9 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-pill-err::before { background: currentColor; }
 .kx-pill-auto { background: color-mix(in srgb, var(--brand) 18%, transparent); border-color: var(--brand); color: var(--brand); }
 .kx-pill-warn { background: transparent; border-color: var(--down); color: var(--down); white-space: normal; }
+/* Lost: the error colours without the dot, so a loss is told from a read failure by its word and its place. */
+.kx-pill-loss { background: color-mix(in srgb, var(--down) 16%, transparent); border-color: var(--down); color: var(--down); }
+.kx-leg { margin-right: 6px; font-size: 11px; padding: 0 7px; }
 
 /* Status strip: two halves side by side. */
 .kx-status { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
@@ -7712,7 +7721,6 @@ td.rv-po { border-left: 1px dashed var(--line); }
 /* What-if bets: the page's answer, first. Win/loss use the existing up/down tokens. */
 .kx-pos { color: var(--up); }
 .kx-neg { color: var(--down); }
-.kx-mini-v.is-pos { color: var(--up); }
 .kx-bets { margin-bottom: 16px; }
 .kx-bets .panel-head { margin-bottom: 8px; flex-wrap: wrap; gap: 8px 16px; }
 .kx-bets .panel-head h2 { margin: 0; }
@@ -7761,31 +7769,58 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-progress-wrap .progress { flex: 1; margin: 0; }
 .kx-progress-wrap .progress-bar { background: var(--brand); }
 
-.kx-day {
-  margin: 18px 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
-}
+/* Logged news, read like a bet history. Rows: time, who, reason, result, chevron. The 3px left edge is the result and
+   nothing else (won/lost/open/error), so an opened row drops its own stripe. */
+.kx-list-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 12px 0 4px; }
+.kx-game-group { margin-top: 14px; }
+.kx-game-head { margin: 0; font-size: 13px; font-weight: 700; }
+.kx-game-sum { margin: 2px 0 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .kx-events { margin: 0; }
 .kx-event { transition: background 120ms ease; }
-.kx-event.is-open { background: var(--raised); box-shadow: inset 3px 0 0 var(--brand); }
+.kx-event.r-won { box-shadow: inset 3px 0 0 var(--up); background: color-mix(in oklab, var(--up) 6%, transparent); }
+.kx-event.r-lost { box-shadow: inset 3px 0 0 var(--down); background: color-mix(in oklab, var(--down) 6%, transparent); }
+.kx-event.r-won:hover { background: color-mix(in oklab, var(--up) 12%, var(--raised)); }
+.kx-event.r-lost:hover { background: color-mix(in oklab, var(--down) 12%, var(--raised)); }
+.kx-event.r-open { box-shadow: inset 3px 0 0 var(--brand); }
+.kx-event.r-even { box-shadow: inset 3px 0 0 color-mix(in oklab, var(--muted) 40%, transparent); }
+.kx-event.r-error { box-shadow: inset 3px 0 0 var(--danger); }
+.kx-event.is-open, .kx-event.is-open:hover { background: var(--raised); }
 .kx-event-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px) auto; align-items: center; gap: 10px 18px; padding: 10px 12px;
+  display: grid; grid-template-columns: 76px minmax(240px, 1fr) minmax(0, 1.2fr) 330px 36px;
+  grid-template-areas: "time who reason result disc"; align-items: center; gap: 4px 14px;
+  min-height: 56px; padding: 8px 12px; cursor: pointer;
 }
-.kx-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.kx-id-main { min-width: 0; overflow-wrap: anywhere; }
-.kx-id-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.kx-who { font-weight: 700; }
-.kx-id-note { font-size: 13px; }
-.kx-results { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; min-width: 0; }
-.kx-results.is-stale .kx-mini { opacity: 0.6; }
-.kx-mini { display: flex; flex-direction: column; min-width: 64px; }
-.kx-mini-v { font-size: 16px; font-weight: 600; line-height: 1.2; }
-.kx-mini-v.is-neg { color: var(--down); }
-.kx-mini-l { font-size: 11px; color: var(--muted); }
-.kx-results-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; flex-basis: 100%; }
-.kx-event.is-idle .kx-id-main, .kx-event.is-idle .kx-team { opacity: 0.75; }
-.kx-actions { display: inline-flex; align-items: center; gap: 6px; }
+.kx-time { grid-area: time; font-size: 13px; color: var(--muted); }
+.kx-time-inline { display: none; color: var(--muted); font-size: 13px; }
+.kx-who-cell { grid-area: who; min-width: 0; }
+.kx-who-line { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
+.kx-logo { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; }
+.kx-team-code { font-size: 12px; font-weight: 700; color: var(--muted); }
+.kx-who { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.kx-who-note { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.kx-who-note .kx-reason-tag { margin-left: 6px; }
+.kx-reason-cell { grid-area: reason; min-width: 0; }
+.kx-reason-cell .kx-reason { margin: 0; flex-wrap: nowrap; }
+.kx-reason-cell .kx-reason { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.kx-result {
+  grid-area: result; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "hero badges" "held badges";
+  align-items: center; gap: 0 10px; min-width: 0;
+}
+.kx-result > .action-button { justify-self: end; grid-column: 1 / -1; }
+.kx-hero { grid-area: hero; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.kx-hero-v { font-size: 18px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.kx-hero-l.is-plain { font-size: 14px; font-weight: 400; }
+.kx-hero-l { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.kx-held { grid-area: held; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kx-held.kx-pos { color: var(--up); }
+.kx-held.kx-neg { color: var(--down); }
+.kx-badges { grid-area: badges; display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.kx-result.is-analyzing { display: flex; justify-content: flex-end; gap: 10px; }
+.kx-prog { display: inline-flex; align-items: center; gap: 8px; }
+.kx-prog .progress { width: 120px; margin: 0; }
+.kx-prog .progress-bar { background: var(--brand); }
 .kx-disclose {
-  appearance: none; -webkit-appearance: none; margin: 0; padding: 0; width: 32px; height: 32px; display: inline-grid; place-items: center;
+  grid-area: disc; appearance: none; -webkit-appearance: none; margin: 0; padding: 0; width: 36px; height: 36px; display: inline-grid; place-items: center;
   background: transparent; color: var(--muted); border: 0; border-radius: 8px; cursor: pointer;
 }
 .kx-disclose:hover { background: var(--raised); color: var(--text); }
@@ -7793,7 +7828,28 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-disclose svg { transition: transform 150ms ease; }
 .kx-disclose[aria-expanded="true"] svg { transform: rotate(180deg); }
 .kx-delete:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--down); color: var(--down); }
+
+/* A repeat burst: a slim row under the first event, indented under the "who" column, no logo and no reason. */
+.kx-event.is-repeat .kx-event-row { min-height: 36px; padding-top: 2px; padding-bottom: 2px; }
+.kx-event.is-repeat .kx-who-cell { padding-left: 14px; }
+.kx-repeat-tag { font-size: 11px; letter-spacing: 0.02em; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.kx-event.is-repeat .kx-hero-v { font-size: 14px; }
+
+/* A new event fades in once, brand 14% to nothing. Off under reduced motion. */
+@keyframes kx-arrive { from { background-color: color-mix(in srgb, var(--brand) 14%, transparent); } to { background-color: transparent; } }
+.kx-event.is-new { animation: kx-arrive 1200ms ease-out 1; }
+
 .kx-event-report { padding: 0 12px 14px; }
+.kx-ticket-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+/* Ticket slip: labelled values across the top of an opened bet. */
+.kx-slip { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 6px 0 4px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.kx-slip-item { min-width: 0; }
+.kx-slip dt { font-size: 11px; color: var(--muted); }
+.kx-slip dd { margin: 0; font-size: 14px; font-weight: 600; }
+
+/* Bet panel record: won / lost / even / open under the sold number. */
+.kx-record { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 
 /* Report */
 .kx-report { margin-top: 4px; }
@@ -7808,9 +7864,14 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-moved .kx-neg { color: var(--down); }
 .kx-unread { margin: 4px 0; font-size: 13px; }
 
-@media (max-width: 900px) {
-  .kx-event-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .kx-results { grid-column: 1 / -1; grid-row: 2; }
+/* A to-do row has no result to read, so its who-cell takes the reason column too (wide layout only). */
+.kx-event.r-todo.no-reason .kx-event-row { grid-template-areas: "time who who result disc"; }
+@media (max-width: 1399px) {
+  .kx-event.r-todo.no-reason .kx-event-row { grid-template-areas: "time who result disc" "time who result disc"; }
+  .kx-event-row {
+    grid-template-columns: 64px minmax(0, 1fr) 300px 36px;
+    grid-template-areas: "time who result disc" "time reason result disc";
+  }
 }
 @media (max-width: 560px) {
   .kx-status { grid-template-columns: minmax(0, 1fr); gap: 20px 0; }
@@ -7820,11 +7881,23 @@ td.rv-po { border-left: 1px dashed var(--line); }
   .kx-form { flex-direction: column; align-items: stretch; }
   .kx-form .kx-field, .kx-form .kx-field input, .kx-form .kx-grow, .kx-form .kx-grow input { width: 100%; }
   .kx-form .action-button { width: 100%; }
-  /* One column: who/what, then the four numbers as a 2x2, then the buttons, so the note gets the full width. */
-  .kx-event-row { grid-template-columns: minmax(0, 1fr); padding: 10px 8px; }
-  .kx-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; grid-row: auto; }
-  .kx-results-note { grid-column: 1 / -1; }
-  .kx-actions { justify-self: end; }
+  /* One column: who and what, the reason, then the result; the time becomes a prefix of the who line. */
+  .kx-event-row {
+    grid-template-columns: minmax(0, 1fr) 44px; grid-template-areas: "who disc" "reason reason" "result result"; padding: 8px;
+  }
+  .kx-time { display: none; }
+  .kx-time-inline { display: inline; }
+  .kx-reason-cell .kx-reason { white-space: normal; display: flex; }
+  /* The result keeps its grid (hero and held beside the badges); only the states that hold a button or a bar are a flex row. */
+  .kx-event.r-todo.no-reason .kx-event-row { grid-template-areas: "who disc" "reason reason" "result result"; }
+  .kx-result { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "hero badges" "held badges"; gap: 0 8px; }
+  .kx-hero-l, .kx-held { white-space: normal; }
+  .kx-result.is-todo, .kx-result.is-analyzing { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .kx-result.is-todo > .action-button { flex: 1 1 auto; }
+  .kx-result > .action-button, .kx-ticket-actions .action-button { min-height: 44px; }
+  .kx-disclose { width: 44px; height: 44px; }
+  .kx-badges { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; }
+  .kx-event.is-repeat .kx-who-cell { padding-left: 0; }
   .kx-moved thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .kx-moved, .kx-moved tbody { display: block; }
   .kx-moved tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -7835,6 +7908,9 @@ td.rv-po { border-left: 1px dashed var(--line); }
 }
 @media (prefers-reduced-motion: reduce) {
   .kx-disclose svg, .kx-event, .kx-primary, .kx-change::after { transition: none; }
+  .progress-bar { transition: none; }
+  .action-button:hover:not(:disabled) { transform: none; }
+  .kx-event.is-new { animation: none; }
 }
 
 /* ---- Kalshi night timeline, price chart and reason line (.kx-tl-*, .kx-pc-*; claude/kalshi-stale-watch.md) ----
@@ -7846,7 +7922,8 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .kx-reason a { color: var(--brand); }
 .kx-reason-tag { font-size: 10px; letter-spacing: 0.02em; padding: 0 6px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
 .kx-report > .kx-reason { margin: 0 0 10px; font-size: 13px; }
-.kx-event.is-hot { background: var(--raised); }
+.kx-event.is-hot, .kx-event.is-hot:hover { background: var(--raised); }
+.kx-whatif { margin: 6px 0 2px; }
 .kx-chart-link { background: none; border: 0; padding: 0; margin: 0; font: inherit; font-weight: 600; color: var(--text); text-align: left; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .kx-chart-link:hover { color: var(--brand); }
 .kx-chart-link:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; }

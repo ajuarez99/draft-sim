@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest'
+import type { EventBet } from './kalshiBets'
 import type { KalshiContext, KalshiMarketRow, KalshiNews, KalshiOfficialChange, KalshiOfficialReport, KalshiReport } from './api'
 import {
+  busyMark,
+  dataState,
+  kalshiNowMs,
+  repeatAnchors,
+  visibleEventIds,
   directionFromNote,
   directionFromRows,
   eventFacts,
+  listCategory,
+  type ListCategory,
+  resultKind,
+  noteFacts,
   nightKey,
   normName,
   pickTickStep,
@@ -108,6 +118,20 @@ describe('direction', () => {
     // the format before widened and flat existed is still stored in the database
     expect(directionFromNote('Auto: Trey Lyles props down: 8 of 18 repriced (6 down, 0 up, 2 pulled). ESPN: Questionable (ankle)')).toEqual({ down: 6, up: 0, widened: 0, flat: 0, pulled: 2 })
     expect(directionFromNote('Auto: 8 of 18 Trey Lyles props repriced')).toBeNull()
+  })
+  it('noteFacts reads moved, of and the ESPN suffix from both formats, and nothing from a typed note', () => {
+    expect(noteFacts('Auto: Trey Lyles props down: 8 of 18 repriced (5 down, 0 up, 0 widened, 1 flat, 2 pulled). ESPN: Questionable (ankle)')).toEqual({ moved: 8, of: 18, espn: 'Questionable (ankle)' })
+    expect(noteFacts('Auto: 8 of 18 Trey Lyles props repriced')).toEqual({ moved: 8, of: 18, espn: null })
+    expect(noteFacts('Auto: Trey Lyles props widened: 8 of 18 repriced (2 down, 2 up, 3 widened, 1 flat, 0 pulled)')).toEqual({ moved: 8, of: 18, espn: null })
+    expect(noteFacts('Gobert hurt, saw it on Twitter')).toBeNull()
+    expect(noteFacts('')).toBeNull()
+    // A line break in ESPN's comment must not drop the tag (CR-08).
+    expect(noteFacts('Auto: Trey Lyles props down: 8 of 18 repriced (5 down, 0 up, 0 widened, 1 flat, 2 pulled). ESPN: Out (Lyles will miss.\nHe is out.)')).toEqual({
+      moved: 8,
+      of: 18,
+      espn: 'Out (Lyles will miss. He is out.)',
+    })
+    expect(noteFacts(null)).toBeNull()
   })
   const D = (down: number, up: number, widened: number, pulled: number, flat = 0) => ({ down, up, widened, flat, pulled })
   it('weighs pulled with down against up, and widened as its own direction', () => {
@@ -546,5 +570,124 @@ describe('reasonFor: the NBA report', () => {
     // Beyond 45 min after the move, even when no game is known, it is not used.
     const late = reasonFor({ event: pre, context: ctx({ date: '2026-12-01', games: [], headlines: [{ ...fresh, published: '2026-12-02T02:00:00Z' }] }), report: null, others: [] })
     expect(late.kind).not.toBe('headline')
+  })
+})
+
+describe('result of a row', () => {
+  const line = { ticker: 'A' } as EventBet['lines'][number]
+  const bet = (p: Partial<EventBet>): EventBet => ({
+    side: 'no', skipped: null, up: 0, down: 3, lines: [line, line], noOffer: 0, noEntry: 0, staked: 100,
+    soldPnl: 5, linesSold: 2, linesRode: 0, heldPnl: null, linesSettled: 0, linesScalar: 0, ...p,
+  })
+  it('follows the sold ending: won, lost, even; open until every line is known', () => {
+    expect(resultKind('analyzed', bet({ soldPnl: 12.4 }))).toBe('won')
+    expect(resultKind('analyzed', bet({ soldPnl: -8.2 }))).toBe('lost')
+    expect(resultKind('analyzed', bet({ soldPnl: 0 }))).toBe('even')
+    expect(resultKind('analyzed', bet({ soldPnl: 3, linesSold: 1 }))).toBe('open')
+    expect(resultKind('analyzed', bet({ soldPnl: null, linesSold: 0 }))).toBe('open')
+    expect(resultKind('window-open', bet({ soldPnl: 12.4 }))).toBe('open')
+    expect(resultKind('older', bet({ soldPnl: 12.4 }))).toBe('won')
+  })
+  it('keeps skipped, no clear side and nothing-to-buy apart, and unanalyzed states by state', () => {
+    expect(resultKind('analyzed', bet({ side: null, skipped: 'no player named', lines: [] }))).toBe('skipped')
+    expect(resultKind('analyzed', bet({ side: null, lines: [] }))).toBe('noside')
+    expect(resultKind('analyzed', bet({ lines: [] }))).toBe('nobuy')
+    expect(resultKind('none', null)).toBe('todo')
+    expect(resultKind('analyzing', null)).toBe('analyzing')
+    expect(resultKind('error', null)).toBe('error')
+  })
+  it('puts every event in exactly one filter bucket', () => {
+    expect(listCategory('none', null)).toBe('todo')
+    expect(listCategory('error', null)).toBe('todo')
+    expect(listCategory('analyzing', null)).toBe('todo')
+    expect(listCategory('analyzed', bet({}))).toBe('bet')
+    expect(listCategory('window-open', bet({}))).toBe('bet')
+    expect(listCategory('analyzed', bet({ lines: [] }))).toBe('nobet')
+    expect(listCategory('analyzed', bet({ side: null, lines: [] }))).toBe('nobet')
+    expect(listCategory('analyzed', bet({ side: null, skipped: 'x', lines: [] }))).toBe('nobet')
+  })
+})
+
+describe('the row follows its data, not an in-flight state (CR-01)', () => {
+  const line = { ticker: 'A' } as EventBet['lines'][number]
+  const won: EventBet = {
+    side: 'no', skipped: null, up: 0, down: 3, lines: [line, line], noOffer: 0, noEntry: 0, staked: 100,
+    soldPnl: 12, linesSold: 2, linesRode: 0, heldPnl: null, linesSettled: 0, linesScalar: 0,
+  }
+  const kept = { windowClosed: true } as unknown as KalshiReport
+  const view = (over: Partial<{ loading: boolean; error: string | null; report: KalshiReport | null }>) => ({
+    report: kept, loading: false, error: null as string | null, current: true, ...over,
+  })
+
+  it('a kept report that is re-analyzing stays a won bet in the Bets bucket, with a Reading extra', () => {
+    const v = view({ loading: true })
+    expect(resultKind(dataState(v), won)).toBe('won')
+    expect(listCategory(dataState(v), won)).toBe('bet')
+    expect(busyMark(v)).toBe('analyzing')
+  })
+  it('a kept report whose re-run failed stays a won bet, with a Couldn\'t read extra', () => {
+    const v = view({ error: 'Kalshi said no' })
+    expect(resultKind(dataState(v), won)).toBe('won')
+    expect(listCategory(dataState(v), won)).toBe('bet')
+    expect(busyMark(v)).toBe('error')
+  })
+  it('only an event with no report is to do, reading or errored', () => {
+    expect(listCategory(dataState(view({ report: null, loading: true })), null)).toBe('todo')
+    expect(resultKind(dataState(view({ report: null, loading: true })), null)).toBe('analyzing')
+    expect(resultKind(dataState(view({ report: null, error: 'x' })), null)).toBe('error')
+    expect(busyMark(view({ report: null, loading: true }))).toBeNull()
+  })
+  it('the same answer even when a caller hands resultKind the in-flight state with a kept bet', () => {
+    expect(resultKind('analyzing', won)).toBe('won')
+    expect(listCategory('error', won)).toBe('bet')
+  })
+  it('lines that cancel to float dust read Even, matching the night record', () => {
+    expect(resultKind('analyzed', { ...won, soldPnl: 0.1 + 0.2 - 0.3 })).toBe('even')
+  })
+})
+
+describe('the page keeps the row you are working on', () => {
+  it('a pinned row stays listed under a filter it no longer matches; others still filter out (CR-02)', () => {
+    const cats = { 1: 'todo', 2: 'bet', 3: 'bet' } as Record<number, ListCategory>
+    expect(visibleEventIds([1, 2, 3], cats, 'todo', new Set())).toEqual([1])
+    // Row 1 was analyzed under the To do filter and is now a bet.
+    const after = { 1: 'bet', 2: 'bet', 3: 'bet' } as Record<number, ListCategory>
+    expect(visibleEventIds([1, 2, 3], after, 'todo', new Set())).toEqual([])
+    expect(visibleEventIds([1, 2, 3], after, 'todo', new Set([1]))).toEqual([1])
+    expect(visibleEventIds([1, 2, 3], after, 'all', new Set())).toEqual([1, 2, 3])
+  })
+})
+
+describe('repeat bursts: one map for the nesting and the skip (CR-05)', () => {
+  const at = (id: number, min: number, subject: string | null = 'Trey Lyles') =>
+    news({ id, ts: new Date(Date.parse('2026-12-02T00:00:00Z') + min * 60_000).toISOString(), subject })
+  const events = [at(1, 0), at(2, 25), at(3, 50)]
+
+  it('events at 0 / 25 / 50 min with a 30 min window: 25 repeats 0; 50 is its own anchor, since 0 is long closed', () => {
+    const m = repeatAnchors(events, () => 30)
+    expect(m.get(2)).toBe(1)
+    expect(m.has(3)).toBe(false)
+    expect(m.has(1)).toBe(false)
+  })
+  it('the input is the night, so the answer does not depend on what a filter shows', () => {
+    // Same call for every filter: there is no filtered input to pass. Asking again gives the same map.
+    expect([...repeatAnchors(events, () => 30)]).toEqual([...repeatAnchors([...events].reverse(), () => 30)])
+  })
+  it('takes the anchor\'s own window, so a report with a 10 min window changes the answer', () => {
+    const m = repeatAnchors(events, (a) => (a.id === 1 ? 10 : 30))
+    expect(m.has(2)).toBe(false)
+    expect(m.get(3)).toBe(2)
+  })
+  it('never joins different players, or an event with no player', () => {
+    const m = repeatAnchors([at(1, 0, 'A'), at(2, 5, 'B'), at(3, 6, null), at(4, 7, null)], () => 30)
+    expect(m.size).toBe(0)
+  })
+})
+
+describe('the clock the page and its alert share (CR-10)', () => {
+  it('adds the Kalshi offset to the machine clock, and none when it is unknown', () => {
+    expect(kalshiNowMs(-5940, 10_000_000)).toBe(10_000_000 - 5_940_000)
+    expect(kalshiNowMs(null, 10_000_000)).toBe(10_000_000)
+    expect(kalshiNowMs(undefined, 10_000_000)).toBe(10_000_000)
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { KalshiMarketRow, KalshiReport, KalshiSettlement } from './api'
-import { eventBet, nightBets, sideOf, tradeFee } from './kalshiBets'
+import { eventBet, nightBets, pnlKind, sideOf, tradeFee } from './kalshiBets'
 
 function row(p: Partial<KalshiMarketRow> & { ticker: string }): KalshiMarketRow {
   return {
@@ -137,6 +137,25 @@ describe('nightBets', () => {
   })
 })
 
+describe('nightBets record', () => {
+  it('won + lost + even equals soldEvents', () => {
+    const win = eventBet(report([fell('A')]), {}, opts)
+    // NO bought at 0.50, and the line later quoted 0.40 / 0.42: sells for 0.58 -> a gain of 16. Make a loss instead.
+    const loss = eventBet(report([{ ...fell('B'), exitBid: 0.7, exitAsk: 0.72 }]), {}, opts)
+    const even = eventBet(report([{ ...fell('C'), exitBid: 0.48, exitAsk: 0.5 }]), {}, opts)
+    const open = eventBet(report([{ ...fell('D'), exitAfterSeconds: null }]), {}, opts)
+    const n = nightBets([win, loss, even, open])
+    expect(win.soldPnl).toBeGreaterThan(0)
+    expect(loss.soldPnl).toBeLessThan(0)
+    expect(even.soldPnl).toBe(0)
+    expect(n.soldWins).toBe(1)
+    expect(n.soldLosses).toBe(1)
+    expect(n.soldEven).toBe(1)
+    expect(n.soldWins + n.soldLosses + n.soldEven).toBe(n.soldEvents)
+    expect(n.bets - n.soldEvents).toBe(1)
+  })
+})
+
 describe('selling at the window end', () => {
   it('a line with nothing to sell into rides to settlement instead of dropping out', () => {
     const settled: Record<string, KalshiSettlement> = { A: { ticker: 'A', status: 'finalized', result: 'no', value: 0 } }
@@ -158,5 +177,21 @@ describe('skipped events', () => {
     expect(n.skipped).toBe(1)
     expect(n.noSide).toBe(1)
     expect(n.bets).toBe(0)
+  })
+})
+
+describe('won / lost / even on cents', () => {
+  it('lines that cancel to float dust are even, not won (CR-06)', () => {
+    const dust = 0.1 + 0.2 - 0.3
+    expect(dust).toBeGreaterThan(0)
+    expect(pnlKind(dust)).toBe('even')
+    expect(pnlKind(0.004)).toBe('even')
+    expect(pnlKind(-0.004)).toBe('even')
+    expect(pnlKind(0.01)).toBe('won')
+    expect(pnlKind(-0.01)).toBe('lost')
+    const b = { ...eventBet(report([fell('A')]), {}, opts), soldPnl: dust, linesSold: 1 }
+    const n = nightBets([b])
+    expect(n.soldEven).toBe(1)
+    expect(n.soldWins).toBe(0)
   })
 })
