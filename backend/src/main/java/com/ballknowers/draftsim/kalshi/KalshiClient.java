@@ -218,8 +218,53 @@ public class KalshiClient {
         q.put("end_ts", Long.toString(endTs));
         q.put("period_interval", "1");
         JsonNode body = get("/series/" + enc(series) + "/markets/" + enc(ticker) + "/candlesticks", q, false);
+        return parseCandles(body.path("candlesticks"));
+    }
+
+    /** Candlesticks per batched call, across all markets. Kalshi's own limit, measured 2026-12-07 (400 above it). */
+    static final int MAX_BATCH_CANDLES = 10_000;
+    /** Markets per batched call. Kalshi's own limit, measured 2026-12-07 (101 gave 400 "max markets: 100"). */
+    static final int MAX_BATCH_MARKETS = 100;
+
+    /** Tickers per batched candles call for a span: markets x minutes must stay within Kalshi's 10,000 cap. */
+    static int candleBatchSize(long startTs, long endTs) {
+        long minutes = Math.max(1, (Math.max(0, endTs - startTs) + 59) / 60) + 1; // +1: the boundary minute
+        return (int) Math.max(1, Math.min(MAX_BATCH_MARKETS, MAX_BATCH_CANDLES / minutes));
+    }
+
+    /**
+     * 1-minute candles for many markets at once ({@code GET /markets/candlesticks}), one call per batch instead of one
+     * per market. A ticker the response leaves out maps to an empty list, as a single call returning none would.
+     */
+    public Map<String, List<Candle>> candlesBatch(List<String> tickers, long startTs, long endTs) {
+        Map<String, List<Candle>> out = new LinkedHashMap<>();
+        for (String t : tickers) out.put(t, List.of());
+        int size = candleBatchSize(startTs, endTs);
+        for (int i = 0; i < tickers.size(); i += size) {
+            List<String> batch = tickers.subList(i, Math.min(tickers.size(), i + size));
+            Map<String, String> q = new LinkedHashMap<>();
+            q.put("market_tickers", String.join(",", batch));
+            q.put("start_ts", Long.toString(startTs));
+            q.put("end_ts", Long.toString(endTs));
+            q.put("period_interval", "1");
+            out.putAll(parseCandlesBatch(get("/markets/candlesticks", q, false)));
+        }
+        return out;
+    }
+
+    /** Keyed by {@code market_ticker}: the response is not in request order. */
+    static Map<String, List<Candle>> parseCandlesBatch(JsonNode body) {
+        Map<String, List<Candle>> out = new LinkedHashMap<>();
+        for (JsonNode m : body.path("markets")) {
+            String ticker = text(m, "market_ticker");
+            if (ticker != null) out.put(ticker, parseCandles(m.path("candlesticks")));
+        }
+        return out;
+    }
+
+    static List<Candle> parseCandles(JsonNode candlesticks) {
         List<Candle> out = new ArrayList<>();
-        for (JsonNode c : body.path("candlesticks")) {
+        for (JsonNode c : candlesticks) {
             out.add(new Candle(c.path("end_period_ts").asLong(), ohlc(c.path("yes_bid"), true), ohlc(c.path("yes_ask"), false),
                     quantity(c, "volume")));
         }

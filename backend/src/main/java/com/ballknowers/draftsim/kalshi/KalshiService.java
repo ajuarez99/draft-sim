@@ -305,6 +305,7 @@ public class KalshiService {
         List<KalshiRepository.NewsMarket> markets = scoped.subList(0, Math.min(scoped.size(), MAX_REPORT_MARKETS));
 
         if (job != null) job.marketsTotal = markets.size();
+        Prefetch prefetch = prefetchCandles(markets, newsAt, windowMinutes);
         List<MarketRow> rows = new ArrayList<>();
         Semaphore gate = new Semaphore(REPORT_CONCURRENCY);
         try (var exec = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -313,7 +314,7 @@ public class KalshiService {
                 futures.add(exec.submit(() -> {
                     gate.acquire();
                     try {
-                        MarketRow row = analyse(m, newsAt, threshold, windowMinutes);
+                        MarketRow row = analyse(m, newsAt, threshold, windowMinutes, prefetch);
                         if (job != null) job.marketsDone.incrementAndGet();
                         return row;
                     } finally {
@@ -358,7 +359,8 @@ public class KalshiService {
      * seconds past the last poll, so a poll in the last minute counts as still covering it. Otherwise 1-minute candles.
      * {@code move} is null when there is no quote to compare against.
      */
-    private MoveSource moveSource(String series, String ticker, Instant newsAt, BigDecimal threshold, int windowMinutes) {
+    private MoveSource moveSource(String series, String ticker, Instant newsAt, BigDecimal threshold, int windowMinutes,
+                                  Prefetch prefetch) {
         long newsTs = newsAt.getEpochSecond();
         Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
         Instant now = client.now();
@@ -370,25 +372,51 @@ public class KalshiService {
                 return new MoveSource(StaleAnalysis.fromQuotes(pre.get(), after, newsAt, threshold), pre.get(), after, null);
             }
         }
-        List<KalshiClient.Candle> candles = client.candles(series, ticker, newsTs - PRE_QUOTE_LOOKBACK_SECONDS,
-                windowEnd.getEpochSecond());
+        List<KalshiClient.Candle> candles;
+        if (prefetch != null && prefetch.error() != null) throw prefetch.error();
+        if (prefetch != null && prefetch.candles().containsKey(ticker)) candles = prefetch.candles().get(ticker);
+        else candles = client.candles(series, ticker, newsTs - PRE_QUOTE_LOOKBACK_SECONDS, windowEnd.getEpochSecond());
         return new MoveSource(StaleAnalysis.fromCandles(candles, newsTs, threshold), null, null, candles);
     }
 
-    private MarketRow analyse(KalshiRepository.NewsMarket m, Instant newsAt, BigDecimal threshold, int windowMinutes) {
+    /** Candles read in one batch for the whole report; {@code error} is the batch's failure, given to every market. */
+    private record Prefetch(Map<String, List<KalshiClient.Candle>> candles, KalshiClient.KalshiException error) {}
+
+    /**
+     * One batched candles call (per Kalshi's size limits) for every market in the report, over the span
+     * {@link #moveSource} would otherwise read per market. Null when the poller covered the span: its quotes are
+     * used instead and no candles are needed (a market with no poller quote then falls back to a single call).
+     */
+    private Prefetch prefetchCandles(List<KalshiRepository.NewsMarket> markets, Instant newsAt, int windowMinutes) {
+        if (markets.isEmpty()) return null;
+        Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
+        Instant now = client.now();
+        Instant coveredTo = windowEnd.isBefore(now) ? windowEnd : now.minusSeconds(OPEN_WINDOW_POLL_SLACK_SECONDS);
+        if (repo.pollerCovered(newsAt, coveredTo)) return null;
+        try {
+            return new Prefetch(client.candlesBatch(markets.stream().map(KalshiRepository.NewsMarket::ticker).toList(),
+                    newsAt.getEpochSecond() - PRE_QUOTE_LOOKBACK_SECONDS, windowEnd.getEpochSecond()), null);
+        } catch (KalshiClient.KalshiException e) {
+            return new Prefetch(Map.of(), e);
+        }
+    }
+
+    private MarketRow analyse(KalshiRepository.NewsMarket m, Instant newsAt, BigDecimal threshold, int windowMinutes,
+                              Prefetch prefetch) {
         long newsTs = newsAt.getEpochSecond();
         Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
         Instant now = client.now();
         Instant spanEnd = windowEnd.isBefore(now) ? windowEnd : now;
         try {
-            MoveSource src = moveSource(m.series(), m.ticker(), newsAt, threshold, windowMinutes);
+            MoveSource src = moveSource(m.series(), m.ticker(), newsAt, threshold, windowMinutes, prefetch);
             StaleAnalysis.Move move = src.move();
             if (move == null) {
                 return row(m, null, null, "no quote in the " + PRE_QUOTE_LOOKBACK_SECONDS / 3600 + " hours before the news");
             }
-            long tradesTo = move.moved() ? move.moveTs() : spanEnd.getEpochSecond();
-            StaleAnalysis.Fills fills = StaleAnalysis.fills(client.trades(m.ticker(), newsTs, tradesTo),
-                    move.preBid(), move.preAsk(), move.postBid(), move.postAsk());
+            // Trades are only read for a line that moved: nothing is worked out from the rest (and it halves the calls).
+            StaleAnalysis.Fills fills = !move.moved() ? null
+                    : StaleAnalysis.fills(client.trades(m.ticker(), newsTs, move.moveTs()),
+                            move.preBid(), move.preAsk(), move.postBid(), move.postAsk());
             return withBets(row(m, move, fills, null), src, newsAt, windowEnd, spanEnd);
         } catch (KalshiClient.KalshiException e) {
             return row(m, null, null, e.getMessage());
@@ -495,7 +523,7 @@ public class KalshiService {
         long toT = spanEnd.getEpochSecond() - newsTs;
         long fromT = -CHART_LEAD_SECONDS;
 
-        MoveSource src = moveSource(market.series(), ticker, newsAt, threshold, windowMinutes);
+        MoveSource src = moveSource(market.series(), ticker, newsAt, threshold, windowMinutes, null);
         StaleAnalysis.Move move = src.move();
         PriceSeries out;
         if (move == null) {

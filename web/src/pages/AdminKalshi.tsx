@@ -696,22 +696,24 @@ function QuietTable({ rows }: { rows: KalshiMarketRow[] }) {
           <tr>
             <th scope="col">Market</th>
             <th scope="col">Bid / ask before</th>
-            <th scope="col">Traded</th>
           </tr>
         </thead>
         {groupBySeries(rows).map(([series, list]) => (
           <tbody key={series}>
-            <SeriesHead series={series} count={list.length} cols={3} />
+            <SeriesHead series={series} count={list.length} cols={2} />
             {list.map((r) => (
               <tr key={r.ticker}>
                 <th scope="row">{r.label}</th>
                 <td className="mono">{`${beforeSide(r.preBid, 'bid')} / ${beforeSide(r.preAsk, 'ask')}`}</td>
-                <td className="mono">{r.tradedContracts == null ? '–' : `${qty(r.tradedContracts)} contracts`}</td>
               </tr>
             ))}
           </tbody>
         ))}
       </table>
+      <p className="muted small">
+        Trades aren't read for lines that didn't move: nothing is worked out from them, and skipping them makes the report
+        about twice as fast.
+      </p>
     </div>
   )
 }

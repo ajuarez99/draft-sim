@@ -80,3 +80,24 @@ Live, the night of Nov 30, 2026 (21 auto and test events, all in-game; local DB 
 16 bets. **Sold 30 min later: −$356.64 (2 of 16 won). Held to settlement: −$25.92 (6 of 16 won).** Malik Monk's 12
 bet lines settled "scalar" (he didn't play). On these in-game requotes, crossing the spread twice at the worst price
 in the minute costs far more than the stale-quote edge the old totals showed (+$46.22 across other traders' fills).
+
+## Amended 2026-12-07: report build made faster
+
+A night's "Work it out" took ~8-10 s per event: two Kalshi calls per market (candles + trades), ~20 markets each, through
+an 8/s gate.
+
+Measured on the live API:
+- Every call costs 50 tokens of a 600-token bucket. Sustained ~7 calls/s barely drains it, so ~6-7 calls/s is the real
+  ceiling and raising `MAX_REQUESTS_PER_SECOND` would not help.
+- `GET /markets/candlesticks?market_tickers=` returns byte-identical candles for many markets at the cost of one call.
+  Its limits are 100 markets and markets × span-minutes ≤ 10,000, so 25 markets for the 6 h 30 min span.
+- `/markets/trades` ignores event/series/tickers filters.
+
+Now:
+- Candles come in one batched call per report (25 markets each).
+- Trades are read only for markets that moved. Nothing was worked out from an unmoved market's trades; its "Traded"
+  column is gone, with a note.
+- A 22-market event with 13 moved makes 14 calls, down from 44.
+
+Measured live, fresh builds: 18 markets (all moved) 2.9 s, 21 markets (12 moved) 5.1 s, 24 markets (14 moved) 2.4 s. The
+Dec 7 per-event P&L was unchanged.
