@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { KalshiNews, KalshiReport } from '../api'
@@ -43,10 +43,12 @@ function Harness() {
         stake={100}
         reaction={60}
         head="h4"
+        hold={undefined}
         deleteError={null}
         onHover={() => {}}
         onToggle={() => {}}
         onAnalyze={() => setLoading(true)}
+        onLoadHold={() => {}}
         onDelete={() => {}}
       />
     </ul>
@@ -93,7 +95,7 @@ describe('list styles', () => {
 const line = { ticker: 'A', label: 'A', series: 'KXNBAPTS' } as EventBet['lines'][number]
 const wonBet: EventBet = {
   side: 'no', skipped: null, up: 0, down: 3, lines: [line], noOffer: 0, noEntry: 0, staked: 100,
-  soldPnl: 12.5, linesSold: 1, linesRode: 0, heldPnl: null, linesSettled: 0, linesScalar: 0,
+  heldPnl: 12.5, linesSettled: 1, linesScalar: 0, settledAtMs: Date.parse('2026-12-07T03:50:00Z'),
 }
 const keptReport = {
   news: item, threshold: 0.05, windowMinutes: 30, allSeries: false, windowClosed: true, marketsStored: 1, marketsFromNow: false,
@@ -104,42 +106,49 @@ const keptReport = {
 function renderRow(over: Partial<Parameters<typeof EventRow>[0]> = {}) {
   const props = {
     item, entry: { report: keptReport, error: null, loading: false }, settings, isNew: false, open: false, repeat: false, reason, hot: false,
-    token: 't', bet: wonBet, stake: 100, reaction: 60, head: 'h4' as const, deleteError: null,
-    onHover: () => {}, onToggle: () => {}, onAnalyze: () => {}, onDelete: () => {}, ...over,
+    token: 't', bet: wonBet, stake: 100, reaction: 60, head: 'h4' as const, hold: undefined, deleteError: null,
+    onHover: () => {}, onToggle: () => {}, onAnalyze: () => {}, onLoadHold: () => {}, onDelete: () => {}, ...over,
   }
   return render(<ul><EventRow {...props} /></ul>)
 }
 
 describe('EventRow with a kept report', () => {
-  it('keeps Won if sold while a re-run is reading, with an extra mark, and names the bet fixedly', () => {
+  it('keeps Won while a re-run is reading, with an extra mark, and names the bet fixedly', () => {
     renderRow({ entry: { report: keptReport, error: null, loading: true } })
-    expect(screen.getByText('Won if sold')).toBeTruthy()
+    expect(screen.getByText('Won')).toBeTruthy()
     expect(screen.getByText('Reading again')).toBeTruthy()
     expect(document.getElementById('kx-event-7')!.className).toContain('r-won')
     const chev = document.getElementById('kx-disc-7')!
-    expect(chev.getAttribute('aria-label')).toBe('Bet for Trey Lyles, GSW, 8:00:00 PM: Won if sold, +$12.50 if sold')
+    expect(chev.getAttribute('aria-label')).toBe('Bet for Trey Lyles, GSW, 8:00:00 PM: Won, +$12.50 held')
     // Closed: no aria-controls pointing at nothing.
     expect(chev.getAttribute('aria-controls')).toBeNull()
   })
 
-  it('keeps Won if sold when the re-run failed, and shows Couldn\'t read Kalshi beside it', () => {
+  it('keeps Won when the re-run failed, and shows Couldn\'t read Kalshi beside it', () => {
     renderRow({ entry: { report: keptReport, error: 'Kalshi said no', loading: false } })
-    expect(screen.getByText('Won if sold')).toBeTruthy()
+    expect(screen.getByText('Won')).toBeTruthy()
     expect(screen.getByText("Couldn't read Kalshi")).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Try again/ })).toBeNull()
   })
 
-  it('holds text a screen reader can use: the held line carries a title, the hero reads "after the first move" for an Auto event', () => {
-    renderRow({ bet: { ...wonBet, heldPnl: 5, linesSettled: 1 } })
-    expect(screen.getByText(/sold 30 min after the first move/)).toBeTruthy()
-    const held = screen.getByText(/^held \+\$5\.00/)
-    expect(held.getAttribute('title')).toBe(held.textContent)
+  it('reads "held until Kalshi settled" for a settled bet, and Waiting with how far along for one that is not', () => {
+    const { unmount } = renderRow()
+    expect(screen.getByText('held until Kalshi settled')).toBeTruthy()
+    expect(screen.getByText('+$12.50')).toBeTruthy()
+    unmount()
+    const waiting: EventBet = { ...wonBet, lines: [line, line], heldPnl: 4, linesSettled: 1, settledAtMs: null }
+    renderRow({ bet: waiting })
+    expect(screen.getByText('Waiting').getAttribute('title')).toBe("Kalshi hasn't settled every line yet")
+    // The reason is text a screen reader and a phone get, not only a hover title.
+    expect(screen.getByText(": Kalshi hasn't settled every line yet").className).toContain('visually-hidden')
+    expect(screen.getByText('1 of 2 lines settled')).toBeTruthy()
+    expect(screen.queryByText(/sold/i)).toBeNull()
   })
 
   it('a failed Delete shows in the opened bet as its own alert and leaves the result alone (CR-07)', () => {
     renderRow({ open: true, deleteError: 'Delete failed: 500' })
     expect(screen.getByRole('alert').textContent).toBe('Delete failed: 500')
-    expect(screen.getByText('Won if sold')).toBeTruthy()
+    expect(screen.getByText('Won')).toBeTruthy()
     expect(screen.queryByText("Couldn't read Kalshi")).toBeNull()
     expect(document.getElementById('kx-disc-7')!.getAttribute('aria-controls')).toBe('kx-report-7')
   })
@@ -165,9 +174,65 @@ describe('EventRow with a kept report', () => {
   })
 })
 
+describe('the opened bet as a graph', () => {
+  const T0 = Date.parse(item.ts) + 60_000
+  const full = {
+    ticker: 'A', label: 'Trey Lyles: 10+', series: 'KXNBAPTS', price: 0.5, contracts: 200, stake: 100, entryFee: 0, exact: true,
+    settledAt: 1, settledAtMs: T0 + 10 * 60_000, result: 'no', heldPnl: 100,
+  } as EventBet['lines'][number]
+  const bet: EventBet = { ...wonBet, lines: [full], heldPnl: 100, linesSettled: 1, settledAtMs: full.settledAtMs }
+  const path = {
+    newsAt: item.ts,
+    lines: [{ ticker: 'A', series: 'KXNBAPTS', label: 'Trey Lyles: 10+', settledAt: null, closeTime: null, result: 'no', value: 0, finalized: true, points: [[T0 / 1000, 0.5, 0.52] as [number, number, number], [(T0 + 300_000) / 1000, 0.2, 0.22] as [number, number, number]] }],
+  }
+
+  it('asks for the prices the first time it is opened, and shows a loading line meanwhile', () => {
+    const load = vi.fn()
+    renderRow({ open: true, bet, onLoadHold: load })
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Reading the prices until settlement…')).toBeTruthy()
+  })
+
+  it('draws the graph ending at the held result, with the line table folded away and no sold column', () => {
+    const load = vi.fn()
+    renderRow({ open: true, bet, hold: { path, loading: false, error: null, final: true }, onLoadHold: load })
+    expect(load).not.toHaveBeenCalled()
+    expect(screen.getByText('Profit or loss if held, by time')).toBeTruthy()
+    const img = screen.getByRole('group', { name: /Ends at \+\$100\.00\. The lines are listed below\./ })
+    expect(img).toBeTruthy()
+    const details = screen.getByText('Show the 1 line').closest('details')!
+    expect(details.hasAttribute('open')).toBe(false)
+    expect(screen.queryByText(/Sold \d+ min after/)).toBeNull()
+  })
+
+  it('a part-settled bet says "So far" in muted text on the slip and the table footer: no win or loss colour', () => {
+    const partial: EventBet = { ...wonBet, lines: [full, full], heldPnl: 40, linesSettled: 1, settledAtMs: null }
+    renderRow({ open: true, bet: partial, hold: { path: null, loading: true, error: null, final: false } })
+    const els = screen.getAllByText('So far, 1 of 2 lines settled: +$40.00')
+    expect(els.length).toBeGreaterThanOrEqual(1)
+    for (const el of els) {
+      expect(el.className).toBe('muted')
+      expect(el.className).not.toMatch(/kx-pos|kx-neg/)
+    }
+  })
+
+  it('the chart explains itself in one plain caption', () => {
+    renderRow({ open: true, bet, hold: { path, loading: false, error: null, final: true }, onLoadHold: vi.fn() })
+    expect(screen.getByText(/Each minute shows what you'd have made or lost if you sold then, after the buying fee\. It ends at Kalshi's payout\./)).toBeTruthy()
+    expect(screen.queryByText(/worth/)).toBeNull()
+  })
+
+  it('offers a retry when the prices could not be read', async () => {
+    const load = vi.fn()
+    renderRow({ open: true, bet, hold: { path: null, loading: false, error: 'Kalshi said no', final: false }, onLoadHold: load })
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(load).toHaveBeenCalled()
+  })
+})
+
 describe('non-bet rows recede', () => {
   it('shows a muted label and the badge, not a bold "No bet"', () => {
-    const noSide: EventBet = { ...wonBet, side: null, up: 3, down: 2, lines: [], soldPnl: null, linesSold: 0 }
+    const noSide: EventBet = { ...wonBet, side: null, up: 3, down: 2, lines: [] }
     renderRow({ bet: noSide })
     const label = screen.getByText('3 lines up, 2 down')
     expect(label.className).toContain('is-plain')
@@ -175,7 +240,7 @@ describe('non-bet rows recede', () => {
     expect(screen.queryByText('No bet')).toBeNull()
   })
   it('names the no-buyer case Nothing to buy', () => {
-    renderRow({ bet: { ...wonBet, lines: [], soldPnl: null, linesSold: 0 } })
+    renderRow({ bet: { ...wonBet, lines: [] } })
     expect(screen.getByText('Nothing to buy')).toBeTruthy()
     expect(screen.getByText('nothing to buy then').className).toContain('is-plain')
   })

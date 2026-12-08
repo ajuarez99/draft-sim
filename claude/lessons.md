@@ -1407,3 +1407,12 @@ time. 91 of 91 Kalshi tests passed (they `new` the client directly) and `bootRun
 constructor found", because with two constructors and none marked `@Autowired`, Spring doesn't pick one. Every page and
 the detector were down. Adding a test-only constructor to a `@Component` needs `@Autowired` on the real one, and the
 check that catches it is starting the app, not the suite (2026-12-07).
+
+## 77. Removing a feature's output leaves its gates behind
+
+The Kalshi page dropped the "sold 30 min later" ending for hold-to-settlement. The sale's precondition, read settlements
+only once the 30-minute window had closed, stayed in front of the settlement fetch. So a bet analysed live, inside its
+window, would say "Waiting" forever, out of every total, though Kalshi had settled it. The same change kept the repeat
+rule ("a later news item can buy again, the first bet is long closed"), whose reason stopped being true once a bet is
+held until the game ends. When an output goes, search for every condition that existed to serve it and ask whether its
+reason still holds (claude/kalshi-hold-to-settlement-code-review.md CR-01/CR-02, 2026-12-07).

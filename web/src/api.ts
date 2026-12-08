@@ -5440,6 +5440,32 @@ export type KalshiSettlement = {
   status: string
   result: string
   value: number | null
+  /** settlement_ts: when Kalshi settled it (ISO). A prop settles early, the moment the player reaches the line. */
+  settledAt: string | null
+  /** close_time (ISO). */
+  closeTime: string | null
+}
+
+/**
+ * KalshiService.HoldLine. points: [epoch seconds, yes bid, yes ask], 1-minute candle closes. A null side is "no real quote
+ * then": never quoted yet, or (a null AFTER a number) pulled. finalized: Kalshi has settled the line for good.
+ */
+export type KalshiHoldLine = {
+  ticker: string
+  series: string
+  label: string
+  settledAt: string | null
+  closeTime: string | null
+  result: string | null
+  value: number | null
+  finalized: boolean
+  points: [number, number | null, number | null][]
+}
+
+/** KalshiService.HoldPath: what each line was quoted at each minute from the news until it settled. */
+export type KalshiHoldPath = {
+  newsAt: string
+  lines: KalshiHoldLine[]
 }
 
 /** KalshiService.Summary */
@@ -5477,6 +5503,12 @@ export const getKalshiSettlements = (token: string, tickers: string[], signal?: 
     headers: kalshiHeaders(token),
     signal,
   }).then(adminJson<KalshiSettlement[]>)
+
+export const getKalshiHoldPath = (token: string, newsId: number, allSeries: boolean, signal?: AbortSignal) =>
+  apiFetch(`/api/admin/kalshi/news/${newsId}/hold-path?allSeries=${allSeries}`, {
+    headers: kalshiHeaders(token),
+    signal,
+  }).then(adminJson<KalshiHoldPath>)
 
 export const getKalshiStatus = (token: string) =>
   apiFetch('/api/admin/kalshi/status', { headers: kalshiHeaders(token) }).then(adminJson<KalshiStatus>)

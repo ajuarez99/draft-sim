@@ -175,6 +175,14 @@ public class AdminKalshiController {
         return ResponseEntity.ok(service.settlements(list));
     }
 
+    /** What each of the event's lines was worth each minute until it settled: the held bet's graph. */
+    @GetMapping("/news/{id}/hold-path")
+    public ResponseEntity<?> holdPath(@PathVariable long id, @RequestParam(defaultValue = "false") boolean allSeries) {
+        return service.holdPath(id, allSeries)
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(body("code", "not_found", "message", "no such news")));
+    }
+
     /** One market's bid/ask around the news, for the chart under a moved row. */
     @GetMapping("/news/{id}/prices")
     public ResponseEntity<?> prices(@PathVariable long id, @RequestParam String ticker,

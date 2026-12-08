@@ -156,8 +156,11 @@ public class KalshiClient {
      * How a market ended. {@code value}: what one YES contract paid, in dollars (0..1); null until it has settled.
      * {@code result} is Kalshi's "yes", "no", or "scalar" (a player who never played settles "to a fair price" per the
      * market's rules, checked on the live API 2026-12-07), blank before settlement.
+     * {@code settledAt} is {@code settlement_ts} and {@code closeTime} is {@code close_time}, both null when Kalshi omits
+     * them. A prop that can close early settles the moment the player reaches the line, well before the game ends.
      */
-    public record Settlement(String ticker, String status, String result, BigDecimal value) {
+    public record Settlement(String ticker, String status, String result, BigDecimal value, Instant settledAt,
+                             Instant closeTime) {
         public boolean finalized() {
             return "finalized".equals(status) && value != null;
         }
@@ -178,7 +181,8 @@ public class KalshiClient {
                 boolean settled = "settled".equals(status) || "finalized".equals(status);
                 out.add(new Settlement(text(m, "ticker"), status == null ? "" : status,
                         text(m, "result") == null ? "" : text(m, "result"),
-                        settled ? dollars(m, "settlement_value") : null));
+                        settled ? dollars(m, "settlement_value") : null,
+                        instant(m, "settlement_ts"), instant(m, "close_time")));
             }
         }
         return out;
@@ -321,6 +325,17 @@ public class KalshiClient {
         if (plain != null && plain.isNumber()) return plain.decimalValue();
         if (plain != null && plain.isTextual() && !plain.asText().isBlank()) return new BigDecimal(plain.asText());
         return BigDecimal.ZERO;
+    }
+
+    /** An ISO-8601 timestamp field, or null when absent or unparseable. */
+    static Instant instant(JsonNode obj, String field) {
+        String t = text(obj, field);
+        if (t == null || t.isBlank()) return null;
+        try {
+            return Instant.parse(t);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
     }
 
     private static String text(JsonNode obj, String field) {

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import type { EventBet } from './kalshiBets'
 import type { KalshiContext, KalshiMarketRow, KalshiNews, KalshiOfficialChange, KalshiOfficialReport, KalshiReport } from './api'
 import {
+  RESULT_BADGE,
   busyMark,
   dataState,
   kalshiNowMs,
+  anchorOpenUntil,
   repeatAnchors,
   visibleEventIds,
   directionFromNote,
@@ -577,16 +579,18 @@ describe('result of a row', () => {
   const line = { ticker: 'A' } as EventBet['lines'][number]
   const bet = (p: Partial<EventBet>): EventBet => ({
     side: 'no', skipped: null, up: 0, down: 3, lines: [line, line], noOffer: 0, noEntry: 0, staked: 100,
-    soldPnl: 5, linesSold: 2, linesRode: 0, heldPnl: null, linesSettled: 0, linesScalar: 0, ...p,
+    heldPnl: 5, linesSettled: 2, linesScalar: 0, settledAtMs: 1, ...p,
   })
-  it('follows the sold ending: won, lost, even; open until every line is known', () => {
-    expect(resultKind('analyzed', bet({ soldPnl: 12.4 }))).toBe('won')
-    expect(resultKind('analyzed', bet({ soldPnl: -8.2 }))).toBe('lost')
-    expect(resultKind('analyzed', bet({ soldPnl: 0 }))).toBe('even')
-    expect(resultKind('analyzed', bet({ soldPnl: 3, linesSold: 1 }))).toBe('open')
-    expect(resultKind('analyzed', bet({ soldPnl: null, linesSold: 0 }))).toBe('open')
-    expect(resultKind('window-open', bet({ soldPnl: 12.4 }))).toBe('open')
-    expect(resultKind('older', bet({ soldPnl: 12.4 }))).toBe('won')
+  it('follows the bet held to settlement: won, lost, even; waiting until every line has settled', () => {
+    expect(resultKind('analyzed', bet({ heldPnl: 12.4 }))).toBe('won')
+    expect(resultKind('analyzed', bet({ heldPnl: -8.2 }))).toBe('lost')
+    expect(resultKind('analyzed', bet({ heldPnl: 0 }))).toBe('even')
+    expect(resultKind('analyzed', bet({ heldPnl: 3, linesSettled: 1 }))).toBe('waiting')
+    expect(resultKind('analyzed', bet({ heldPnl: null, linesSettled: 0 }))).toBe('waiting')
+    expect(resultKind('older', bet({ heldPnl: 12.4 }))).toBe('won')
+  })
+  it('labels the badges Won, Lost, Even and Waiting, never "if sold"', () => {
+    expect([RESULT_BADGE.won, RESULT_BADGE.lost, RESULT_BADGE.even, RESULT_BADGE.waiting]).toEqual(['Won', 'Lost', 'Even', 'Waiting'])
   })
   it('keeps skipped, no clear side and nothing-to-buy apart, and unanalyzed states by state', () => {
     expect(resultKind('analyzed', bet({ side: null, skipped: 'no player named', lines: [] }))).toBe('skipped')
@@ -612,7 +616,7 @@ describe('the row follows its data, not an in-flight state (CR-01)', () => {
   const line = { ticker: 'A' } as EventBet['lines'][number]
   const won: EventBet = {
     side: 'no', skipped: null, up: 0, down: 3, lines: [line, line], noOffer: 0, noEntry: 0, staked: 100,
-    soldPnl: 12, linesSold: 2, linesRode: 0, heldPnl: null, linesSettled: 0, linesScalar: 0,
+    heldPnl: 12, linesSettled: 2, linesScalar: 0, settledAtMs: 1,
   }
   const kept = { windowClosed: true } as unknown as KalshiReport
   const view = (over: Partial<{ loading: boolean; error: string | null; report: KalshiReport | null }>) => ({
@@ -642,7 +646,7 @@ describe('the row follows its data, not an in-flight state (CR-01)', () => {
     expect(listCategory('error', won)).toBe('bet')
   })
   it('lines that cancel to float dust read Even, matching the night record', () => {
-    expect(resultKind('analyzed', { ...won, soldPnl: 0.1 + 0.2 - 0.3 })).toBe('even')
+    expect(resultKind('analyzed', { ...won, heldPnl: 0.1 + 0.2 - 0.3 })).toBe('even')
   })
 })
 
@@ -658,29 +662,53 @@ describe('the page keeps the row you are working on', () => {
   })
 })
 
-describe('repeat bursts: one map for the nesting and the skip (CR-05)', () => {
+describe('repeat bursts: one map for the nesting and the skip, open until the anchor bet settles (CR-02)', () => {
+  const T = Date.parse('2026-12-02T00:00:00Z')
   const at = (id: number, min: number, subject: string | null = 'Trey Lyles') =>
-    news({ id, ts: new Date(Date.parse('2026-12-02T00:00:00Z') + min * 60_000).toISOString(), subject })
+    news({ id, ts: new Date(T + min * 60_000).toISOString(), subject })
   const events = [at(1, 0), at(2, 25), at(3, 50)]
+  const windowOf = (min: number) => (a: KalshiNews) => Date.parse(a.ts) + min * 60_000
 
-  it('events at 0 / 25 / 50 min with a 30 min window: 25 repeats 0; 50 is its own anchor, since 0 is long closed', () => {
-    const m = repeatAnchors(events, () => 30)
+  it('while the anchor bet holds, 25 AND 50 min are repeats of it, however short the report window', () => {
+    const m = repeatAnchors(events, () => Infinity)
     expect(m.get(2)).toBe(1)
-    expect(m.has(3)).toBe(false)
+    expect(m.get(3)).toBe(1)
     expect(m.has(1)).toBe(false)
   })
-  it('the input is the night, so the answer does not depend on what a filter shows', () => {
-    // Same call for every filter: there is no filtered input to pass. Asking again gives the same map.
-    expect([...repeatAnchors(events, () => 30)]).toEqual([...repeatAnchors([...events].reverse(), () => 30)])
+  it('once the anchor settled, the next event for the player is an anchor of its own', () => {
+    // Settled 40 minutes in: 25 repeats it, 50 buys again.
+    const m = repeatAnchors(events, (a) => (a.id === 1 ? T + 40 * 60_000 : T + 99 * 3600_000))
+    expect(m.get(2)).toBe(1)
+    expect(m.has(3)).toBe(false)
   })
-  it('takes the anchor\'s own window, so a report with a 10 min window changes the answer', () => {
-    const m = repeatAnchors(events, (a) => (a.id === 1 ? 10 : 30))
-    expect(m.has(2)).toBe(false)
-    expect(m.get(3)).toBe(2)
+  it('the input is the night, so the answer does not depend on what a filter shows', () => {
+    expect([...repeatAnchors(events, windowOf(30))]).toEqual([...repeatAnchors([...events].reverse(), windowOf(30))])
   })
   it('never joins different players, or an event with no player', () => {
-    const m = repeatAnchors([at(1, 0, 'A'), at(2, 5, 'B'), at(3, 6, null), at(4, 7, null)], () => 30)
+    const m = repeatAnchors([at(1, 0, 'A'), at(2, 5, 'B'), at(3, 6, null), at(4, 7, null)], () => Infinity)
     expect(m.size).toBe(0)
+  })
+
+  const settledBet = (settledAtMs: number | null, settledLines: number, lines: number) =>
+    ({ side: 'no', skipped: null, lines: Array.from({ length: lines }), linesSettled: settledLines, settledAtMs }) as unknown as EventBet
+  it('an anchor holds until its bet settles: unsettled is open for good, settled is its settle time', () => {
+    const a = at(1, 0)
+    expect(anchorOpenUntil(a, settledBet(null, 1, 3), 30)).toBe(Infinity)
+    expect(anchorOpenUntil(a, settledBet(T + 3 * 3600_000, 3, 3), 30)).toBe(T + 3 * 3600_000)
+    // Settled but Kalshi sent no time: the report window, rather than holding for ever.
+    expect(anchorOpenUntil(a, settledBet(null, 3, 3), 30)).toBe(T + 30 * 60_000)
+  })
+  it('an anchor with no bet holds nothing, so only the report window keeps its burst together', () => {
+    const a = at(1, 0)
+    expect(anchorOpenUntil(a, null, 30)).toBe(T + 30 * 60_000)
+    expect(anchorOpenUntil(a, { side: null, skipped: null, lines: [] } as unknown as EventBet, 30)).toBe(T + 30 * 60_000)
+  })
+  it('a later item 50 min on is one bet, not two: the night counts the first bet once', () => {
+    // The anchor's bet is still held at 50 min, so the second item is a repeat and the page gives it no bet.
+    const m = repeatAnchors(events, (a) => anchorOpenUntil(a, settledBet(null, 0, 2), 30))
+    expect(m.get(3)).toBe(1)
+    const counted = events.filter((e) => !m.has(e.id)).length
+    expect(counted).toBe(1)
   })
 })
 

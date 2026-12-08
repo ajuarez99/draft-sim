@@ -272,18 +272,17 @@ public class KalshiService {
         jobExecutor.shutdownNow();
     }
 
-    /** Builds one report on the calling thread. {@code job} (nullable) receives progress. */
-    Optional<Report> report(long newsId, BigDecimal threshold, int windowMinutes, boolean allSeries, Job job) {
-        Optional<KalshiRepository.News> found = repo.findNews(newsId);
-        if (found.isEmpty()) return Optional.empty();
-        KalshiRepository.News news = found.get();
-        String key = reportKey(newsId, threshold, windowMinutes, allSeries);
+    /** The markets a news event's report covers: {@code stored} is all of them, {@code markets} the scoped, capped list. */
+    private record ScopedMarkets(List<KalshiRepository.NewsMarket> stored, List<KalshiRepository.NewsMarket> markets, int skipped,
+                                  boolean fromNow) {}
 
-        Instant newsAt = news.ts();
-        Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
-        boolean closed = client.now().isAfter(windowEnd);
-
-        List<KalshiRepository.NewsMarket> stored = repo.newsMarkets(newsId);
+    /**
+     * The one place that decides which of an event's markets are analysed: the subject filter, the points-only default
+     * when no player is named, points-first ordering and {@link #MAX_REPORT_MARKETS}. The report and the hold path both
+     * call it, so a bet and its graph are always about the same lines.
+     */
+    private ScopedMarkets scopedMarkets(KalshiRepository.News news, boolean allSeries) {
+        List<KalshiRepository.NewsMarket> stored = repo.newsMarkets(news.id());
         boolean fromNow = stored.isEmpty();
         if (fromNow) {
             // Logged when nothing was open for the team (or before this table existed): try what's open now.
@@ -302,7 +301,25 @@ public class KalshiService {
                         .thenComparing(KalshiRepository.NewsMarket::label))
                 .toList();
         int skipped = Math.max(0, scoped.size() - MAX_REPORT_MARKETS);
-        List<KalshiRepository.NewsMarket> markets = scoped.subList(0, Math.min(scoped.size(), MAX_REPORT_MARKETS));
+        return new ScopedMarkets(stored, scoped.subList(0, Math.min(scoped.size(), MAX_REPORT_MARKETS)), skipped, fromNow);
+    }
+
+    /** Builds one report on the calling thread. {@code job} (nullable) receives progress. */
+    Optional<Report> report(long newsId, BigDecimal threshold, int windowMinutes, boolean allSeries, Job job) {
+        Optional<KalshiRepository.News> found = repo.findNews(newsId);
+        if (found.isEmpty()) return Optional.empty();
+        KalshiRepository.News news = found.get();
+        String key = reportKey(newsId, threshold, windowMinutes, allSeries);
+
+        Instant newsAt = news.ts();
+        Instant windowEnd = newsAt.plusSeconds(windowMinutes * 60L);
+        boolean closed = client.now().isAfter(windowEnd);
+
+        ScopedMarkets sm = scopedMarkets(news, allSeries);
+        boolean fromNow = sm.fromNow();
+        List<KalshiRepository.NewsMarket> stored = sm.stored();
+        int skipped = sm.skipped();
+        List<KalshiRepository.NewsMarket> markets = sm.markets();
 
         if (job != null) job.marketsTotal = markets.size();
         Prefetch prefetch = prefetchCandles(markets, newsAt, windowMinutes);
@@ -473,6 +490,121 @@ public class KalshiService {
             if (s != null) out.add(s);
         }
         return out;
+    }
+
+    // ---- hold path (the prices a held bet went through, claude/kalshi-hold-to-settlement.md) ----
+
+    /**
+     * {@code points}: {@code [epochSecond, yesBid, yesAsk]}, 1-minute candle closes. A null side is "no real quote at that
+     * minute": never quoted yet, or pulled (Kalshi's 0/1 placeholder) after having been quoted. The web tells the two apart
+     * by order (a null after a number is a pulled side). {@code finalized}: Kalshi has settled the line for good; the path
+     * is cached once every line is, and the web stops re-reading it at the same point (CR-04).
+     */
+    public record HoldLine(String ticker, String series, String label, Instant settledAt, Instant closeTime, String result,
+                           BigDecimal value, boolean finalized, List<List<Object>> points) {}
+
+    public record HoldPath(Instant newsAt, List<HoldLine> lines) {}
+
+    private final Map<String, HoldPath> holdCache = new ConcurrentHashMap<>();
+
+    /**
+     * Bid and ask per minute from the news to when each line settled, for the graph of what a held bet was worth. Lines
+     * are the report's own (same scoping). Each line's points stop at its own settlement: a prop closes early the moment
+     * the player reaches the line. A line not settled yet runs to {@code min(now, closeTime)}. The settlements are read
+     * first (they set the span), then one batched candles call. Cached only once every line is finalized.
+     */
+    public Optional<HoldPath> holdPath(long newsId, boolean allSeries) {
+        Optional<KalshiRepository.News> found = repo.findNews(newsId);
+        if (found.isEmpty()) return Optional.empty();
+        String key = newsId + "|" + allSeries;
+        HoldPath cached = holdCache.get(key);
+        if (cached != null) return Optional.of(cached);
+
+        KalshiRepository.News news = found.get();
+        Instant newsAt = news.ts();
+        long newsTs = newsAt.getEpochSecond();
+        // An event with no stored markets would be scoped to whatever is open NOW (tomorrow's game): not the lines the bet
+        // was about, and the span would run from an old news time to now. Nothing to draw (CR-05).
+        if (repo.newsMarkets(newsId).isEmpty()) return Optional.of(new HoldPath(newsAt, List.of()));
+        List<KalshiRepository.NewsMarket> markets = scopedMarkets(news, allSeries).markets();
+        if (markets.isEmpty()) return Optional.of(new HoldPath(newsAt, List.of()));
+
+        Map<String, KalshiClient.Settlement> settled = new LinkedHashMap<>();
+        for (KalshiClient.Settlement s : settlements(markets.stream().map(KalshiRepository.NewsMarket::ticker).toList())) {
+            settled.put(s.ticker(), s);
+        }
+        Instant now = client.now();
+        Map<String, Long> ends = new LinkedHashMap<>();
+        long spanEnd = newsTs;
+        boolean allFinal = true;
+        for (KalshiRepository.NewsMarket m : markets) {
+            KalshiClient.Settlement s = settled.get(m.ticker());
+            long end = holdEnd(s, now, newsTs);
+            ends.put(m.ticker(), end);
+            spanEnd = Math.max(spanEnd, end);
+            if (s == null || !s.finalized()) allFinal = false;
+        }
+        Map<String, List<KalshiClient.Candle>> candles = client.candlesBatch(
+                markets.stream().map(KalshiRepository.NewsMarket::ticker).toList(), newsTs, spanEnd);
+
+        List<HoldLine> lines = new ArrayList<>();
+        for (KalshiRepository.NewsMarket m : markets) {
+            KalshiClient.Settlement s = settled.get(m.ticker());
+            boolean done = s != null && s.value() != null;
+            lines.add(new HoldLine(m.ticker(), m.series(), m.label(), s == null ? null : s.settledAt(),
+                    s == null ? null : s.closeTime(), done ? s.result() : null, done ? s.value() : null,
+                    s != null && s.finalized(),
+                    holdPoints(candles.getOrDefault(m.ticker(), List.of()), newsTs, ends.get(m.ticker()))));
+        }
+        HoldPath out = new HoldPath(newsAt, lines);
+        if (allFinal) {
+            if (holdCache.size() >= MAX_CACHED_REPORTS) holdCache.clear();
+            holdCache.put(key, out);
+        }
+        return Optional.of(out);
+    }
+
+    /**
+     * Longest a hold path runs after the news. ARBITRARY: hand-set, well past a game night. It keeps a line Kalshi never
+     * answered for (or one that settles days late) from asking for more candles than Kalshi's 10,000 cap allows once the
+     * night is a week old (CR-05); a longer line is drawn as far as this and then jumps to its payout.
+     */
+    static final long MAX_HOLD_SECONDS = 48 * 3600L;
+
+    /** Epoch second a line's curve ends: its settlement, else the earlier of the close time and now; never past {@link #MAX_HOLD_SECONDS}. */
+    static long holdEnd(KalshiClient.Settlement s, Instant now, long newsTs) {
+        long end;
+        if (s != null && s.value() != null && s.settledAt() != null) end = s.settledAt().getEpochSecond();
+        else if (s != null && s.closeTime() != null && s.closeTime().isBefore(now)) end = s.closeTime().getEpochSecond();
+        else end = now.getEpochSecond();
+        return Math.min(end, newsTs + MAX_HOLD_SECONDS);
+    }
+
+    /**
+     * Candle closes with end in {@code [newsTs, endTs]}. A candle that omits a side carries the last known close for it
+     * (Kalshi sends only minutes where something changed), as {@link #candlePoints} does. A side sent at the no-quote
+     * placeholder (a pulled quote: close null, {@code pulled}) is null from then on, until a real quote returns: the
+     * market-maker pulled out, so the last price is not what you could sell for (CR-03). Before any quote the side is
+     * null too; the web tells the two apart by order. Nothing is invented.
+     */
+    static List<List<Object>> holdPoints(List<KalshiClient.Candle> candles, long newsTs, long endTs) {
+        List<List<Object>> out = new ArrayList<>();
+        BigDecimal bid = null, ask = null;
+        for (KalshiClient.Candle c : candles) {
+            bid = holdSide(c.yesBid(), bid);
+            ask = holdSide(c.yesAsk(), ask);
+            if (c.endTs() < newsTs) continue;
+            if (c.endTs() > endTs) break;
+            out.add(java.util.Arrays.asList((Object) c.endTs(), bid, ask));
+        }
+        return out;
+    }
+
+    /** A side after this candle: its real close, null if it was pulled, else the last value (the candle says nothing). */
+    private static BigDecimal holdSide(KalshiClient.Ohlc o, BigDecimal last) {
+        if (o == null) return last;
+        if (o.close() != null) return o.close();
+        return o.pulled() ? null : last;
     }
 
     // ---- price series (the chart under one moved market) ------------------------------------

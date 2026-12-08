@@ -7,6 +7,7 @@ import {
   deleteKalshiNews,
   getKalshiContext,
   getKalshiGames,
+  getKalshiHoldPath,
   getKalshiNews,
   getKalshiOfficialReport,
   getKalshiReport,
@@ -17,6 +18,7 @@ import {
   setKalshiPoller,
   type KalshiContext,
   type KalshiGame,
+  type KalshiHoldPath,
   type KalshiLogged,
   type KalshiMarketRow,
   type KalshiNews,
@@ -25,7 +27,8 @@ import {
   type KalshiSettlement,
   type KalshiStatus,
 } from '../api'
-import { REACTIONS, eventBet, nightBets, pnlKind, reactionText, type EventBet } from '../kalshiBets'
+import { REACTIONS, eventBet, heldHero, holdCurve, nightBets, pnlKind, reactionText, runningTotal, tickersToSettle, type EventBet } from '../kalshiBets'
+import KalshiMoneyChart, { signedMoney } from '../components/KalshiMoneyChart'
 import { AdminTokenRequiredError } from '../apiError'
 import { readToken, writeToken } from '../adminToken'
 import {
@@ -45,6 +48,7 @@ import {
   noteFacts,
   qty,
   reasonFor,
+  anchorOpenUntil,
   repeatAnchors,
   resultKind,
   subjectOf,
@@ -733,10 +737,12 @@ function ReasonLine({ reason }: { reason: Reason }) {
   )
 }
 
+/** Why a bet is "waiting", for a tooltip and for a screen reader (a title alone is neither on touch nor on a keyboard). */
+const WAITING_WHY = "Kalshi hasn't settled every line yet"
+
 /** The ticket's slip: labelled values, like the top of a bet slip. */
 function Slip({ bet, reaction, auto }: { bet: EventBet; reaction: number; auto: boolean }) {
   const side = bet.side?.toUpperCase() ?? ''
-  const allSold = bet.linesSold === bet.lines.length
   const allSettled = bet.linesSettled === bet.lines.length
   const item = (label: string, value: ReactNode, key: string) => (
     <div className="kx-slip-item" key={key}>
@@ -754,26 +760,25 @@ function Slip({ bet, reaction, auto }: { bet: EventBet; reaction: number; auto: 
       {item('Side', <span className="kx-pill">{side}</span>, 'side')}
       {item('Stake', money(bet.staked), 'stake')}
       {item('Bought', `${reactionText(reaction)} after ${auto ? 'the first move' : 'the news'}`, 'in')}
-      {bet.soldPnl != null && allSold && item('Returned if sold', money(bet.staked + bet.soldPnl), 'ret')}
-      {bet.soldPnl != null &&
-        (allSold
-          ? item('Profit if sold', <span className={tone(bet.soldPnl)}>{signed(bet.soldPnl)}</span>, 'sold')
-          : item(`Profit on lines sold so far (${bet.linesSold} of ${bet.lines.length})`, <span className={tone(bet.soldPnl)}>{signed(bet.soldPnl)}</span>, 'sold'))}
+      {bet.heldPnl != null && allSettled && item('Returned', money(bet.staked + bet.heldPnl), 'ret')}
       {item(
         'Profit if held',
         bet.heldPnl == null ? (
           'not settled yet'
+        ) : allSettled ? (
+          <span className={tone(bet.heldPnl)}>{signed(bet.heldPnl)}</span>
         ) : (
-          <>
-            <span className={tone(bet.heldPnl)}>{signed(bet.heldPnl)}</span>
-            {!allSettled && ` (${bet.linesSettled} of ${bet.lines.length} settled)`}
-          </>
+          // Part of a bet is not a result: no win or loss colour until every line has settled.
+          <span className="muted">{partialText(bet)}</span>
         ),
         'held',
       )}
     </dl>
   )
 }
+
+/** What a part-settled bet has made so far, said as such: "So far, 2 of 5 lines settled: +$12.00". */
+const partialText = (b: EventBet) => `So far, ${b.linesSettled} of ${b.lines.length} lines settled: ${signed(b.heldPnl ?? 0)}`
 
 /** A line's result, as a word: Hit, Missed, DNP (the player didn't play, so Kalshi paid a fair price) or Pending. Not "Won"/"Lost": a Won bet can hold Missed lines. */
 function LegBadge({ line, side }: { line: EventBet['lines'][number]; side: EventBet['side'] }) {
@@ -782,7 +787,105 @@ function LegBadge({ line, side }: { line: EventBet['lines'][number]; side: Event
   return line.result === side ? <span className="kx-pill kx-pill-on kx-leg">Hit</span> : <span className="kx-pill kx-pill-loss kx-leg">Missed</span>
 }
 
-function BetTable({ bet, report, stake, reaction, head: H }: { bet: EventBet; report: KalshiReport; stake: number; reaction: number; head: Head }) {
+/** The word for how a line settled: the side that won, or a fair price when the player didn't play. */
+const settledWord = (result: string | null) => (result === 'scalar' ? 'at a fair price' : result ? result.toUpperCase() : 'not settled')
+
+/**
+ * The held bet's money over time (claude/kalshi-hold-to-settlement.md): what it was worth each minute from the buy until
+ * Kalshi settled it. The prices are read the first time the bet is opened; the line table is the fallback under it.
+ */
+function HoldGraph({
+  bet,
+  hold,
+  entryAtMs,
+  onLoad,
+}: {
+  bet: EventBet
+  hold: HoldEntry | undefined
+  entryAtMs: number
+  onLoad: () => void
+}) {
+  const allSettled = bet.lines.length > 0 && bet.linesSettled === bet.lines.length
+  // Read once when the bet is first opened; read again only when it was read while open and has since settled.
+  useEffect(() => {
+    if (!hold || (!hold.loading && !hold.error && !hold.final && allSettled)) onLoad()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onLoad is a fresh closure each render; the gate is the entry
+  }, [hold === undefined, allSettled])
+  if (!hold || (hold.loading && !hold.path)) return <p className="muted small kx-mc-state">Reading the prices until settlement…</p>
+  if (hold.error && !hold.path) {
+    return (
+      <div className="kx-mc-state">
+        <div className="error">{hold.error}</div>
+        <button type="button" className="action-button" onClick={onLoad}>
+          Try again
+        </button>
+      </div>
+    )
+  }
+  if (!hold.path) return null
+  const curve = holdCurve(bet, hold.path, entryAtMs)
+  if (curve.points.length < 2) return <p className="muted small kx-mc-state">No prices to draw yet. They come in as Kalshi quotes the lines.</p>
+  const pts = curve.points
+  const end = pts[pts.length - 1].v
+  const settledBy = (t: number) => curve.settledAtBuy + curve.settles.filter((m) => m.t <= t).length
+  const at = (t: number) => clockShort(new Date(t).toISOString())
+  const marks = curve.settles.map((m) => ({
+    t: m.t,
+    v: m.v,
+    text: `${at(m.t)} · ${m.label} settled ${settledWord(m.result)} · ${signedMoney(m.v)} so far`,
+  }))
+  const notes = [
+    curve.settledBeforeBuy
+      ? 'Every line had settled before the buy, so there was no ride: this is the result.'
+      : curve.settled
+        ? ''
+        : `${bet.lines.length - bet.linesSettled} of ${bet.lines.length} lines haven't settled, so it stops at the last price read.`,
+    curve.linesWithoutPrices > 0 ? 'Lines with no price yet count at what you paid until one appears.' : '',
+    curve.pulledMinutes > 0
+      ? `${plural(curve.pulledMinutes, 'minute', 'minutes')} when most of the stake had no quote to sell into ${curve.pulledMinutes === 1 ? 'is' : 'are'} left as a gap. A few pulled lines are valued at their last price.`
+      : '',
+    hold.error ? `Couldn't refresh the prices: ${hold.error}.` : '',
+  ].filter(Boolean)
+  return (
+    <>
+      <KalshiMoneyChart
+        title="Profit or loss if held, by time"
+        points={pts}
+        marks={marks}
+        startText="bought"
+        gaps={curve.gaps}
+        endWord={curve.settled ? 'Ends at' : 'So far'}
+        tip={(p) =>
+          `${at(p.t)} · ${signedMoney(p.v)} so far · ${settledBy(p.t)} of ${bet.lines.length} lines settled` +
+          (p.stale ? ` · ${p.stale.pulled} of ${p.stale.of} lines had no quote, valued at their last price` : '')
+        }
+        ariaLabel={`Profit or loss if held, from the buy at ${at(pts[0].t)} to ${curve.settled ? 'settlement' : 'the last price read'} at ${at(pts[pts.length - 1].t)}. ${curve.settled ? 'Ends at' : 'Stands at'} ${signedMoney(end)}. The lines are listed below.`}
+      />
+      <p className="muted small kx-mc-cap">
+        {"Each minute shows what you'd have made or lost if you sold then, after the buying fee. It ends at Kalshi's payout."}
+        {notes.length > 0 && ` ${notes.join(' ')}`}
+      </p>
+    </>
+  )
+}
+
+function BetTable({
+  bet,
+  report,
+  stake,
+  reaction,
+  head: H,
+  hold,
+  onLoadHold,
+}: {
+  bet: EventBet
+  report: KalshiReport
+  stake: number
+  reaction: number
+  head: Head
+  hold: HoldEntry | undefined
+  onLoadHold: () => void
+}) {
   if (bet.skipped) return <p className="muted small kx-bet-none">{`No bet: ${bet.skipped}.`}</p>
   if (!bet.side) {
     return (
@@ -792,10 +895,11 @@ function BetTable({ bet, report, stake, reaction, head: H }: { bet: EventBet; re
     )
   }
   const side = bet.side.toUpperCase()
+  const entryAtMs = Date.parse(report.news.ts) + reaction * 1000
   return (
     <div className="kx-bet">
       {bet.lines.length > 0 && <Slip bet={bet} reaction={reaction} auto={report.news.source === 'auto'} />}
-      <H className="kx-group">{`Lines, ${money(stake)} split evenly`}</H>
+      {bet.lines.length > 0 && <HoldGraph bet={bet} hold={hold} entryAtMs={entryAtMs} onLoad={onLoadHold} />}
       {(bet.noOffer > 0 || bet.noEntry > 0) && (
         <p className="muted small">
           {bet.noOffer > 0 && `${plural(bet.noOffer, 'line', 'lines')} had nothing to buy at that moment. `}
@@ -806,74 +910,64 @@ function BetTable({ bet, report, stake, reaction, head: H }: { bet: EventBet; re
         </p>
       )}
       {bet.lines.length > 0 && (
-        <div className="kx-scroll">
-          <table className="us-table kx-table kx-bet-table">
-            <thead>
-              <tr>
-                <th scope="col">Line</th>
-                <th scope="col" className="us-num">Entry</th>
-                <th scope="col" className="us-num">{`Sold ${report.windowMinutes} min after`}</th>
-                <th scope="col" className="us-num">Settled</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bet.lines.map((l) => (
-                <tr key={l.ticker}>
-                  <th scope="row">
-                    {l.label} <span className="muted small">{seriesName(l.series)}</span>
-                  </th>
+        <details className="kx-mc-table">
+          <summary className="small">{`Show the ${plural(bet.lines.length, 'line', 'lines')}`}</summary>
+          <H className="kx-group">{`Lines, ${money(stake)} split evenly`}</H>
+          <div className="kx-scroll">
+            <table className="us-table kx-table kx-bet-table">
+              <caption className="visually-hidden">The bet's lines and how each settled</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Line</th>
+                  <th scope="col" className="us-num">Entry</th>
+                  <th scope="col" className="us-num">Settled</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bet.lines.map((l) => (
+                  <tr key={l.ticker}>
+                    <th scope="row">
+                      {l.label} <span className="muted small">{seriesName(l.series)}</span>
+                    </th>
+                    <td className="us-num mono">
+                      {`${money(l.stake)} at ${cents(l.price)}`}
+                      <span className="kx-sub">{`${qty(l.contracts)} ${side}${l.exact ? '' : ', worst price that minute'}`}</span>
+                    </td>
+                    <td className="us-num mono">
+                      <LegBadge line={l} side={bet.side} />
+                      {l.heldPnl == null ? (
+                        <span className="muted">not settled yet</span>
+                      ) : (
+                        <>
+                          <span className={l.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.heldPnl)}</span>
+                          <span className="kx-sub">
+                            {l.result === 'scalar' ? `didn't play: paid a fair ${cents(l.settledAt)}` : `paid ${cents(l.settledAt)}`}
+                            {l.settledAtMs != null && ` · ${clockShort(new Date(l.settledAtMs).toISOString())}`}
+                          </span>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">Bet total</th>
+                  <td className="us-num mono">{money(bet.staked)}</td>
                   <td className="us-num mono">
-                    {`${money(l.stake)} at ${cents(l.price)}`}
-                    <span className="kx-sub">{`${qty(l.contracts)} ${side}${l.exact ? '' : ', worst price that minute'}`}</span>
-                  </td>
-                  <td className="us-num mono">
-                    {l.soldPnl == null && l.rode && l.exitPnl != null ? (
-                      <>
-                        <span className={l.exitPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.exitPnl)}</span>
-                        <span className="kx-sub">no buyer, so held</span>
-                      </>
-                    ) : l.soldPnl == null ? (
-                      <span className="muted">{report.windowClosed ? 'no buyer; not settled yet' : 'window still open'}</span>
+                    {bet.heldPnl == null ? (
+                      '–'
+                    ) : bet.linesSettled < bet.lines.length ? (
+                      <span className="muted">{partialText(bet)}</span>
                     ) : (
-                      <>
-                        <span className={l.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.soldPnl)}</span>
-                        <span className="kx-sub">{`sold at ${cents(l.soldAt)}`}</span>
-                      </>
-                    )}
-                  </td>
-                  <td className="us-num mono">
-                    <LegBadge line={l} side={bet.side} />
-                    {l.heldPnl == null ? (
-                      <span className="muted">not settled yet</span>
-                    ) : (
-                      <>
-                        <span className={l.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(l.heldPnl)}</span>
-                        <span className="kx-sub">
-                          {l.result === 'scalar' ? `didn't play: paid a fair ${cents(l.settledAt)}` : `paid ${cents(l.settledAt)}`}
-                        </span>
-                      </>
+                      <span className={pnlKind(bet.heldPnl) === 'lost' ? 'kx-neg' : pnlKind(bet.heldPnl) === 'won' ? 'kx-pos' : undefined}>{signed(bet.heldPnl)}</span>
                     )}
                   </td>
                 </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <th scope="row">Bet total</th>
-                <td className="us-num mono">{money(bet.staked)}</td>
-                <td className="us-num mono">
-                  {bet.soldPnl == null ? '–' : <span className={bet.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(bet.soldPnl)}</span>}
-                  {bet.soldPnl != null && bet.linesSold < bet.lines.length && <span className="kx-sub">{`${bet.linesSold} of ${bet.lines.length} lines`}</span>}
-                  {bet.linesRode > 0 && <span className="kx-sub">{`${plural(bet.linesRode, 'line', 'lines')}: no buyer, so held`}</span>}
-                </td>
-                <td className="us-num mono">
-                  {bet.heldPnl == null ? '–' : <span className={bet.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(bet.heldPnl)}</span>}
-                  {bet.heldPnl != null && bet.linesSettled < bet.lines.length && <span className="kx-sub">{`${bet.linesSettled} of ${bet.lines.length} settled`}</span>}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+              </tfoot>
+            </table>
+          </div>
+        </details>
       )}
     </div>
   )
@@ -887,6 +981,8 @@ function ReportView({
   stake,
   reaction,
   head: H,
+  hold,
+  onLoadHold,
 }: {
   report: KalshiReport
   token: string
@@ -895,6 +991,8 @@ function ReportView({
   stake: number
   reaction: number
   head: Head
+  hold: HoldEntry | undefined
+  onLoadHold: () => void
 }) {
   const s = report.summary
   const [picked, setPicked] = useState<string | null>(null)
@@ -914,7 +1012,7 @@ function ReportView({
   return (
     <div className="kx-report">
       <ReasonLine reason={reason} />
-      {bet && <BetTable bet={bet} report={report} stake={stake} reaction={reaction} head={H} />}
+      {bet && <BetTable bet={bet} report={report} stake={stake} reaction={reaction} head={H} hold={hold} onLoadHold={onLoadHold} />}
       <H className="kx-group">How the prices moved</H>
       <p className="muted small kx-report-line">
         {`Built ${clock(report.builtAt)}${report.windowClosed ? '' : ', while the window was still open'}.`}
@@ -990,6 +1088,14 @@ type Entry = {
   progress?: { marketsDone: number; marketsTotal: number } | null
 }
 
+export const holdKey = (id: number, allSeries: boolean) => `${id}|${allSeries}`
+
+/** The backend's own cache rule: every line is finalized, so nothing in the path can change after this read (CR-04). */
+export const pathIsFinal = (path: KalshiHoldPath) => path.lines.length > 0 && path.lines.every((l) => l.finalized)
+
+/** One bet's hold path, loaded the first time the bet is opened and kept. `final`: every line was finalized when it was read. */
+type HoldEntry = { path: KalshiHoldPath | null; loading: boolean; error: string | null; final: boolean }
+
 const isCurrent = (r: KalshiReport, s: Settings) =>
   Math.round(r.threshold * 100) === Math.round(s.threshold * 100) && r.windowMinutes === s.windowMinutes && r.allSeries === s.allSeries
 
@@ -1024,7 +1130,6 @@ function ResultSlot({
   bet,
   current,
   onAnalyze,
-  compact,
 }: {
   kind: ResultKind
   /** A re-run in flight or failed while the row keeps its earlier result: an extra mark beside the badge. */
@@ -1035,14 +1140,14 @@ function ResultSlot({
   bet: EventBet | null
   current: boolean
   onAnalyze: () => void
-  compact: boolean
 }) {
   const what = `${subjectOf(item) ?? 'team news'}, ${item.team}, ${clock(item.ts)}`
   const badge = RESULT_BADGE[kind]
-  const pillClass = kind === 'won' ? 'kx-pill kx-pill-on' : kind === 'lost' ? 'kx-pill kx-pill-loss' : kind === 'error' ? 'kx-pill kx-pill-err' : kind === 'open' ? 'kx-pill kx-state' : 'kx-pill'
+  const pillClass = kind === 'won' ? 'kx-pill kx-pill-on' : kind === 'lost' ? 'kx-pill kx-pill-loss' : kind === 'error' ? 'kx-pill kx-pill-err' : kind === 'waiting' ? 'kx-pill kx-state' : 'kx-pill'
   const pill = badge && (
-    <span className={pillClass} title={kind === 'open' ? 'Sold result not known yet' : undefined}>
+    <span className={pillClass} title={kind === 'waiting' ? WAITING_WHY : undefined}>
       {badge}
+      {kind === 'waiting' && <span className="visually-hidden">{`: ${WAITING_WHY}`}</span>}
     </span>
   )
   // Neutral, not red: an old setting is not a loss. The detail is also visible text in the opened bet.
@@ -1100,15 +1205,11 @@ function ResultSlot({
       </div>
     )
   }
-  const wm = report?.windowMinutes ?? 0
   const b = bet
-  const after = item.source === 'auto' ? 'the first move' : 'the news'
   let hero = ''
   let heroTone = ''
   let heroLabel: string | null = null
   let plain = false
-  let held: string | null = null
-  let heldTone = ''
   if (kind === 'skipped' || kind === 'noside' || kind === 'nobuy') {
     // No bet: a muted label, not a bold word. The badge carries the state.
     plain = true
@@ -1121,32 +1222,14 @@ function ResultSlot({
             : `${plural(b?.up ?? 0, 'line', 'lines')} up, ${b?.down ?? 0} down`
           : 'nothing to buy then'
   } else if (b) {
-    const done = kind === 'won' || kind === 'lost' || kind === 'even'
-    if (done) {
-      hero = kind === 'even' ? money(0) : signed(b.soldPnl ?? 0)
+    if (kind === 'won' || kind === 'lost' || kind === 'even') {
+      hero = kind === 'even' ? money(0) : signed(b.heldPnl ?? 0)
       heroTone = kind === 'won' ? ' kx-pos' : kind === 'lost' ? ' kx-neg' : ''
-      heroLabel = `sold ${wm} min after ${after}`
-    } else if (report && !report.windowClosed) {
-      hero = '–'
-      heroLabel = `sells at ${clockShort(new Date(Date.parse(item.ts) + wm * 60_000).toISOString())}`
-    } else if (b.soldPnl != null) {
-      hero = signed(b.soldPnl)
-      heroTone = pnlTone(b.soldPnl)
-      heroLabel = `${b.linesSold} of ${b.lines.length} lines sold so far`
+      heroLabel = 'held until Kalshi settled'
     } else {
+      // Waiting: nothing to show but how far along it is.
       hero = '–'
-      heroLabel = 'not settled yet'
-    }
-    if (!compact && !(report && !report.windowClosed)) {
-      if (b.linesSettled < b.lines.length) {
-        if (b.heldPnl != null) {
-          held = `held ${signed(b.heldPnl)}, ${b.linesSettled} of ${b.lines.length} settled`
-          heldTone = pnlTone(b.heldPnl)
-        } else held = 'held: not settled yet'
-      } else if (b.heldPnl != null) {
-        held = `held ${signed(b.heldPnl)} · on ${money(b.staked)}`
-        heldTone = pnlTone(b.heldPnl)
-      }
+      heroLabel = b.linesSettled > 0 ? `${b.linesSettled} of ${b.lines.length} lines settled` : 'settles after the game'
     }
   }
   return (
@@ -1159,11 +1242,6 @@ function ResultSlot({
           </span>
         )}
       </div>
-      {held && (
-        <div className={`kx-held mono${heldTone}`} title={held}>
-          {held}
-        </div>
-      )}
       <span className="kx-badges">
         {pill}
         {stale}
@@ -1171,12 +1249,6 @@ function ResultSlot({
       </span>
     </div>
   )
-}
-
-/** The colour class for a signed amount, by the cent-rounded rule (zero has none). */
-function pnlTone(v: number): string {
-  const k = pnlKind(v)
-  return k === 'won' ? ' kx-pos' : k === 'lost' ? ' kx-neg' : ''
 }
 
 export function EventRow({
@@ -1193,10 +1265,12 @@ export function EventRow({
   stake,
   reaction,
   head,
+  hold,
   deleteError,
   onHover,
   onToggle,
   onAnalyze,
+  onLoadHold,
   onDelete,
 }: {
   item: KalshiNews
@@ -1215,11 +1289,15 @@ export function EventRow({
   reaction: number
   /** The heading level for the opened bet's sections. */
   head: Head
+  /** The bet's prices until settlement, once read (the graph in the opened bet). */
+  hold: HoldEntry | undefined
   /** A failed Delete, shown in the opened bet. It is not an analysis error and does not change the row's result. */
   deleteError: string | null
   onHover: (hovering: boolean) => void
   onToggle: () => void
   onAnalyze: () => void
+  /** Reads the bet's prices until settlement (the first time it is opened). */
+  onLoadHold: () => void
   onDelete: () => void
 }) {
   const report = entry?.report ?? null
@@ -1256,7 +1334,7 @@ export function EventRow({
   const timeText = clock(item.ts)
   const who = subject ?? 'Team news'
   const what = `${who}, ${item.team}, ${timeText}`
-  const pnl = kind === 'won' || kind === 'lost' || kind === 'even' ? `, ${signed(bet?.soldPnl ?? 0)} if sold` : ''
+  const pnl = kind === 'won' || kind === 'lost' || kind === 'even' ? `, ${signed(bet?.heldPnl ?? 0)} held` : ''
   // A fixed name; aria-expanded carries open/closed.
   const discLabel = `Bet for ${subject ?? 'team news'}, ${item.team}, ${timeText}: ${badge ?? (kind === 'analyzing' ? 'reading' : 'not analyzed')}${pnl}`
   const showReason = !repeat && reason.kind !== 'none'
@@ -1318,7 +1396,7 @@ export function EventRow({
             <ReasonLine reason={reason} />
           </div>
         )}
-        <ResultSlot kind={kind} busy={busy} entry={entry} item={item} report={report} bet={bet} current={current} onAnalyze={analyze} compact={repeat} />
+        <ResultSlot kind={kind} busy={busy} entry={entry} item={item} report={report} bet={bet} current={current} onAnalyze={analyze} />
         <button
           type="button"
           id={`kx-disc-${item.id}`}
@@ -1347,7 +1425,7 @@ export function EventRow({
               {`Ran with a ${cents(report.threshold)} move threshold and a ${report.windowMinutes} min window, ${report.allSeries ? 'all stats' : 'points only'}. Run again to use the current settings.`}
             </p>
           )}
-          {report && <ReportView report={report} token={token} reason={reason} bet={bet} stake={stake} reaction={reaction} head={head} />}
+          {report && <ReportView report={report} token={token} reason={reason} bet={bet} stake={stake} reaction={reaction} head={head} hold={hold} onLoadHold={onLoadHold} />}
           <div className="kx-ticket-actions">
             <button
               type="button"
@@ -1401,6 +1479,10 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const [reaction, setReaction] = useState<number>(60)
   const [settlements, setSettlements] = useState<Record<string, KalshiSettlement>>({})
   const [settleError, setSettleError] = useState<string | null>(null)
+  /** Each opened bet's prices until settlement, read once (claude/kalshi-hold-to-settlement.md). Reopening doesn't read again. */
+  // Keyed by the event AND the "all stats" setting it was read with: another setting is another set of lines (CR-08).
+  const [holds, setHolds] = useState<Record<string, HoldEntry>>({})
+  const holdCtl = useRef<Record<string, AbortController>>({})
   const seenMaxId = useRef(news.reduce((m, n) => Math.max(m, n.id), 0))
   const run = useRef(0)
   const seqs = useRef<Record<number, number>>({})
@@ -1482,17 +1564,13 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   }, [])
 
   // How each analyzed line settled, for the bets held to the end. A finalized market never changes, so only the rest are
-  // asked again (when a new report arrives, and with tonight's 30 s refresh).
-  const unsettled = [
-    ...new Set(
-      nightNews.flatMap((n) => {
-        const r = reports[n.id]?.report
-        return r && r.windowClosed ? r.rows.filter((x) => !x.problem && (x.preBid != null || x.preAsk != null)).map((x) => x.ticker) : []
-      }),
-    ),
-  ]
-    .filter((t) => settlements[t]?.status !== 'finalized')
-    .sort()
+  // asked again (when a new report arrives, and with tonight's 30 s refresh). Not gated on the report's window: a held bet
+  // needs the entry prices and the settlement, not the window's end, so a report built while its window was open settles
+  // too (CR-01).
+  const unsettled = tickersToSettle(
+    nightNews.map((n) => reports[n.id]?.report),
+    settlements,
+  )
   const unsettledKey = unsettled.join(',')
   useEffect(() => {
     // Wait out a "Work it out" run: each finished report would otherwise re-ask for every unsettled line (CR-04).
@@ -1517,6 +1595,27 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     return () => ctl.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- contextRefresh re-asks tonight's unsettled lines every 30 s
   }, [token, unsettledKey, contextRefresh, busy])
+
+  useEffect(() => {
+    const ctls = holdCtl.current
+    return () => Object.values(ctls).forEach((c) => c.abort())
+  }, [])
+
+  function loadHold(id: number, allSeries: boolean) {
+    const key = holdKey(id, allSeries)
+    holdCtl.current[key]?.abort()
+    const ctl = new AbortController()
+    holdCtl.current[key] = ctl
+    setHolds((h) => ({ ...h, [key]: { path: h[key]?.path ?? null, loading: true, error: null, final: h[key]?.final ?? false } }))
+    getKalshiHoldPath(token, id, allSeries, ctl.signal)
+      .then((path) => {
+        setHolds((h) => ({ ...h, [key]: { path, loading: false, error: null, final: pathIsFinal(path) } }))
+      })
+      .catch((e) => {
+        if (ctl.signal.aborted) return
+        setHolds((h) => ({ ...h, [key]: { path: h[key]?.path ?? null, loading: false, error: errorText(e), final: false } }))
+      })
+  }
 
   const patch = useCallback((id: number, p: Partial<Entry>) => {
     setReports((r) => {
@@ -1648,10 +1747,18 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
   const totalNet = sum.edge - sum.fee
 
   // The what-if bets, one per analyzed event.
-  // One repeat rule for the nesting and the skip (CR-05), over every event of the night: the same player again inside the
-  // window of an earlier anchor. Its window is that anchor's report's, else the setting. Without it the same markets would
-  // be bet twice and one outcome counted twice.
-  const repeatOf = repeatAnchors(nightNews, (a) => reports[a.id]?.report?.windowMinutes ?? settings.windowMinutes)
+  // One repeat rule for the nesting and the skip, over every event of the night: the same player again while an earlier
+  // anchor's bet is still held, that is until it settles (held to settlement), not for the report window. Without it the
+  // same markets would be bought twice and one outcome counted twice. An anchor is never itself a repeat, so its bet here
+  // is the bet it gets below.
+  const anchorBets: Record<number, EventBet> = {}
+  for (const n of nightNews) {
+    const r = reports[n.id]?.report
+    if (r) anchorBets[n.id] = eventBet(r, settlements, { stake, reactionSeconds: reaction, feeRate: status.takerFeeRate, skip: null })
+  }
+  const repeatOf = repeatAnchors(nightNews, (a) =>
+    anchorOpenUntil(a, anchorBets[a.id] ?? null, reports[a.id]?.report?.windowMinutes ?? settings.windowMinutes),
+  )
   const skipReason = (n: KalshiNews): string | null => {
     // No player named: the report covers the whole team, and a star's absence moves teammates the other way, so one side
     // on every line would be wrong (CR-03).
@@ -1665,10 +1772,27 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
     if (r) bets[n.id] = eventBet(r, settlements, { stake, reactionSeconds: reaction, feeRate: status.takerFeeRate, skip: skipReason(n) })
   }
   const night$ = nightBets(Object.values(bets))
-  const windowMin = analysed[0]?.windowMinutes ?? settings.windowMinutes
-  const mixedWindows = analysed.some((r) => r.windowMinutes !== windowMin)
+  const hero = heldHero(night$)
+  // The running total: only settled bets, stepping at the moment each settled.
+  const running = runningTotal(
+    nightNews.flatMap((n) =>
+      bets[n.id] ? [{ id: n.id, label: subjectOf(n) ?? `${n.team} team news`, buyAtMs: Date.parse(n.ts) + reaction * 1000, bet: bets[n.id] }] : [],
+    ),
+  )
+  /** One step's words, built once for its dot, its tooltip and the list. */
+  const stepText = (st: { t: number; label: string; pnl: number; total: number }) =>
+    `${clockShort(new Date(st.t).toISOString())} · ${st.label} settled ${signedMoney(st.pnl)} · total ${signedMoney(st.total)}`
+  // The x-axis starts a little before the first settle, not at the first buy: every bet settles hours after its buy, and the
+  // flat stretch in between would pile the dots at the right edge. The first buy's time goes in the caption.
+  const settleSpan = running.steps.length > 1 ? running.steps[running.steps.length - 1].t - running.steps[1].t : 0
+  const chartFrom = running.steps.length > 1 ? running.steps[1].t - Math.max(10 * 60_000, settleSpan * 0.1) : 0
+  const chartSteps = running.steps.length > 1 ? [{ ...running.steps[0], t: chartFrom }, ...running.steps.slice(1)] : running.steps
+  /** From a dot on the running total: open that bet's row, so it is listed even under a filter that hides it. */
+  function openBet(id: number) {
+    setPinned((p) => new Set(p).add(id))
+    openFromTimeline(id)
+  }
   const scalarLines = Object.values(bets).reduce((a, b) => a + b.linesScalar, 0)
-  const rodeLines = Object.values(bets).reduce((a, b) => a + b.linesRode, 0)
   const autoEvents = nightNews.filter((n) => n.source === 'auto' && bets[n.id]?.side).length
 
   // What the timeline and each row show for an event: its report state, and the one reason line.
@@ -1716,7 +1840,7 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
       return
     }
     const k = resultKind(dataState(views[id]), bets[id] ?? null)
-    const pnl = k === 'won' || k === 'lost' || k === 'even' ? `, ${signed(bets[id]?.soldPnl ?? 0)} if sold` : ''
+    const pnl = k === 'won' || k === 'lost' || k === 'even' ? `, ${signed(bets[id]?.heldPnl ?? 0)} held` : ''
     setAnnounce(`Result for ${who}: ${RESULT_BADGE[k] ?? 'read'}${pnl}`)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when a report lands; views and bets are derived from it
   }, [reports])
@@ -1768,10 +1892,12 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
       stake={stake}
       reaction={reaction}
       head={head}
+      hold={holds[holdKey(n.id, reports[n.id]?.report?.allSeries ?? settings.allSeries)]}
       deleteError={deleteErrors[n.id] ?? null}
       onHover={(on) => setRowHoverId(on ? n.id : null)}
       onToggle={() => toggle(n.id)}
       onAnalyze={() => analyseOne(n.id)}
+      onLoadHold={() => loadHold(n.id, reports[n.id]?.report?.allSeries ?? settings.allSeries)}
       onDelete={() => void remove(n, visibleIds)}
     />
   )
@@ -1863,32 +1989,29 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
         <>
           <div className="kx-bet-answer">
             <div className="kx-bet-big">
-              <div className={`us-big mono ${night$.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}`}>{night$.soldEvents ? signed(night$.soldPnl) : '–'}</div>
-              <div className="kx-bet-label">{`if sold ${windowMin} min after${mixedWindows ? ' (some ran with another window)' : ''}`}</div>
-              {night$.soldEvents > 0 ? (
-                <div className="kx-record" role="group" aria-label="Record if sold">
-                  <span className="kx-pill kx-pill-on">{`${night$.soldWins} won`}</span>
-                  <span className="kx-pill kx-pill-loss">{`${night$.soldLosses} lost`}</span>
-                  {night$.soldEven > 0 && <span className="kx-pill">{`${night$.soldEven} even`}</span>}
-                  {night$.bets > night$.soldEvents && <span className="kx-pill">{`${night$.bets - night$.soldEvents} open`}</span>}
-                </div>
-              ) : (
-                <div className="muted small">waiting on open windows or settlements</div>
-              )}
-              {rodeLines > 0 && <div className="muted small">{`${plural(rodeLines, 'line', 'lines')} had no buyer, so held`}</div>}
-            </div>
-            <div className="kx-bet-big">
-              <div className={`us-big mono ${night$.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}`}>{night$.heldEvents ? signed(night$.heldPnl) : '–'}</div>
-              <div className="kx-bet-label">if held to settlement</div>
-              <div className="muted small">
-                {night$.heldEvents ? `${night$.heldWins} of ${plural(night$.heldEvents, 'bet', 'bets')} won if held` : 'not settled yet'}
-                {night$.heldPending > 0 && `, ${night$.heldPending} still waiting`}
+              {/* Tinted only when something has settled: "–" and $0 are not wins. One source for the label too (heldHero). */}
+              <div className={`us-big mono${hero.tone === 'won' ? ' kx-pos' : hero.tone === 'lost' ? ' kx-neg' : ''}`}>
+                {hero.settled ? signed(night$.heldPnl) : '–'}
               </div>
+              <div className="kx-bet-label">{hero.label}</div>
+              {night$.heldEvents > 0 || night$.heldPending > 0 ? (
+                <div className="kx-record" role="group" aria-label="Record if held">
+                  {night$.heldWins > 0 && <span className="kx-pill kx-pill-on">{`${night$.heldWins} won`}</span>}
+                  {night$.heldLosses > 0 && <span className="kx-pill kx-pill-loss">{`${night$.heldLosses} lost`}</span>}
+                  {night$.heldEven > 0 && <span className="kx-pill">{`${night$.heldEven} even`}</span>}
+                  {night$.heldPending > 0 && (
+                    <span className="kx-pill kx-state" title={WAITING_WHY}>
+                      {`${night$.heldPending} waiting`}
+                      <span className="visually-hidden">{`: ${WAITING_WHY}`}</span>
+                    </span>
+                  )}
+                </div>
+              ) : null}
             </div>
             <div className="kx-bet-big">
               <div className="us-big mono">{money(night$.staked)}</div>
               <div className="kx-bet-label">{`staked on ${plural(night$.bets, 'bet', 'bets')}`}</div>
-              {night$.soldEvents === night$.bets && <div className="muted small mono">{`${money(night$.staked + night$.soldPnl)} returned if sold`}</div>}
+              {night$.heldEvents === night$.bets && <div className="muted small mono">{`${money(night$.staked + night$.heldPnl)} returned`}</div>}
               <div className="muted small">
                 {`${analysed.length} of ${nightEvents} events worked out`}
                 {night$.noSide > 0 && `, ${night$.noSide} with no clear side`}
@@ -1896,6 +2019,42 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
               </div>
             </div>
           </div>
+          {running.steps.length > 1 ? (
+            <div className="kx-running">
+              <KalshiMoneyChart
+                title="Running total if held, by time"
+                points={chartSteps.map((st) => ({ t: st.t, v: st.total }))}
+                from={chartFrom}
+                step
+                dots={chartSteps.flatMap((st) => (st.id == null ? [] : [{ t: st.t, v: st.total, id: st.id, text: stepText(st) }]))}
+                onDot={openBet}
+                endWord={running.left > 0 ? 'So far' : 'Final'}
+                tip={(_p, i) => (i === 0 ? `Nothing settled yet · total ${money(0)}` : stepText(chartSteps[i]))}
+                ariaLabel={`Running total if held, by time. ${running.left > 0 ? 'Stands at' : 'Ends at'} ${signedMoney(running.steps[running.steps.length - 1].total)} after ${plural(running.steps.length - 1, 'bet', 'bets')} settled. The bets are listed below.`}
+              />
+              <p className="muted small kx-mc-cap">{`First bet bought ${clockShort(new Date(running.steps[0].t).toISOString())}. The line starts just before the first settle.`}</p>
+              {running.left > 0 && <p className="muted small kx-mc-cap">{`${plural(running.left, 'bet', 'bets')} not settled yet ${running.left === 1 ? 'is' : 'are'} left out.`}</p>}
+              {running.settledNoTime > 0 && (
+                <p className="muted small kx-mc-cap">
+                  {`${plural(running.settledNoTime, 'bet', 'bets')} settled but Kalshi sent no settle time, so ${running.settledNoTime === 1 ? 'it is' : 'they are'} in the held total above and not on this line.`}
+                </p>
+              )}
+              <details className="kx-mc-table">
+                <summary className="small">Show the steps</summary>
+                <ol className="kx-mc-steps">
+                  {running.steps.slice(1).map((st) => (
+                    <li key={st.id}>
+                      <button type="button" className="chip" onClick={() => openBet(st.id as number)}>
+                        {stepText(st)}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            </div>
+          ) : (
+            <p className="muted small kx-running">The running total starts when Kalshi settles the first bet.</p>
+          )}
           <p className="kx-bet-lede">
             {`Each bet: ${money(stake)} split across the player's lines, ${reactionText(reaction)} after the news, on the side the prices then moved toward. The side is read from that move, so this is a replay with hindsight.`}
           </p>
@@ -1933,8 +2092,14 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
             may not have filled.
           </li>
           <li>
-            Fees: {status.takerFeeRate} × p × (1 − p) per contract, on the buy and on the sale, rounded up to the cent. That rate has
-            not been checked against Kalshi&rsquo;s fee page. No fee at settlement.
+            Held to settlement: the bet is bought and kept until Kalshi settles each line, and the result is what the lines paid. A
+            prop closes the moment the player reaches the line, so lines settle at different times; the bet is settled when its
+            last line is. The graph in an opened bet marks it to what the lines would sell for each minute, so it shows the ride,
+            not a sale you made.
+          </li>
+          <li>
+            Fee: {status.takerFeeRate} × p × (1 − p) per contract on the buy, rounded up to the cent. That rate has not been checked
+            against Kalshi&rsquo;s fee page. No fee at settlement, and none for selling, since nothing is sold.
           </li>
           <li>Contracts can be fractional here; a real order is whole contracts.</li>
         </ul>
@@ -2088,18 +2253,12 @@ function NewsList({ token, news, onChange, status }: { token: string; news: Kals
               <h3 className="kx-game-head" id={headId}>
                 {b.title}
               </h3>
-              <p className="kx-game-sum" title="Only bets with every line sold (if sold) or settled (if held) are in these sums">
+              <p className="kx-game-sum" title="Only bets with every line settled are in these sums">
                 {[
                   gsum.bets > 0 && <span key="b">{plural(gsum.bets, 'bet', 'bets')}</span>,
-                  gsum.soldEvents > 0 && (
-                    <span key="s">
-                      if sold <span className={gsum.soldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(gsum.soldPnl)}</span>
-                      {gsum.soldEvents < gsum.bets && ` on ${plural(gsum.soldEvents, 'bet', 'bets')}`}
-                    </span>
-                  ),
                   gsum.heldEvents > 0 && (
                     <span key="h">
-                      if held <span className={gsum.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(gsum.heldPnl)}</span>
+                      held <span className={gsum.heldPnl < 0 ? 'kx-neg' : 'kx-pos'}>{signed(gsum.heldPnl)}</span>
                       {gsum.heldEvents < gsum.bets && ` on ${plural(gsum.heldEvents, 'bet', 'bets')}`}
                     </span>
                   ),

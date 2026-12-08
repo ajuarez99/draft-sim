@@ -637,11 +637,11 @@ export function eventFacts(n: KalshiNews, v: EventView | undefined, reason: Reas
 // ---- The list as a bet history: one result per row ----------------------------------------------
 
 /**
- * What a row's result slot says (claude/kalshi-ticket-list.md). 'open' is a bet whose sell-ending is not fully known yet
- * (window still open, or some line neither sold nor settled). The Won/Lost badge follows the SOLD ending, like the bet
- * panel's lead number.
+ * What a row's result slot says (claude/kalshi-ticket-list.md). 'waiting' is a bet Kalshi has not settled in full yet. The
+ * Won/Lost/Even badge follows the bet HELD to settlement (claude/kalshi-hold-to-settlement.md), like the bet panel's lead
+ * number.
  */
-export type ResultKind = 'todo' | 'analyzing' | 'error' | 'open' | 'won' | 'lost' | 'even' | 'skipped' | 'noside' | 'nobuy'
+export type ResultKind = 'todo' | 'analyzing' | 'error' | 'waiting' | 'won' | 'lost' | 'even' | 'skipped' | 'noside' | 'nobuy'
 
 export function resultKind(state: MarkState, bet: EventBet | null): ResultKind {
   if (state === 'none') return 'todo'
@@ -652,9 +652,9 @@ export function resultKind(state: MarkState, bet: EventBet | null): ResultKind {
   if (bet.skipped) return 'skipped'
   if (!bet.side) return 'noside'
   if (bet.lines.length === 0) return 'nobuy'
-  if (state === 'window-open' || bet.soldPnl == null || bet.linesSold < bet.lines.length) return 'open'
+  if (bet.heldPnl == null || bet.linesSettled < bet.lines.length) return 'waiting'
   // The cent-rounded rule nightBets counts won / lost / even with.
-  return pnlKind(bet.soldPnl)
+  return pnlKind(bet.heldPnl)
 }
 
 export const RESULT_BADGE: Record<ResultKind, string | null> = {
@@ -662,10 +662,10 @@ export const RESULT_BADGE: Record<ResultKind, string | null> = {
   // No badge while the progress bar shows.
   analyzing: null,
   error: "Couldn't read Kalshi",
-  open: 'Open',
-  won: 'Won if sold',
-  lost: 'Lost if sold',
-  even: 'Even if sold',
+  waiting: 'Waiting',
+  won: 'Won',
+  lost: 'Lost',
+  even: 'Even',
   skipped: 'Skipped',
   noside: 'No clear side',
   nobuy: 'Nothing to buy',
@@ -682,25 +682,38 @@ export function listCategory(state: MarkState, bet: EventBet | null): ListCatego
 }
 
 /**
- * Which events are repeat bursts, and of which event. One rule for the nesting and the skip (CR-05): an event is a repeat
- * when the same player already has an earlier ANCHOR on this night and the event falls inside that anchor's window. The
- * window is the anchor's report's when it has one, else the page's setting (`windowMinutesOf`). Anchored, not chained:
- * events at 0 / 25 / 50 min with a 30 min window make 25 a repeat of 0 and 50 an anchor of its own, since 0's bet is long
- * closed. Pass every event of the night, not the filtered rows. Returns repeat id -> anchor id.
+ * Which events are repeat bursts, and of which event. One rule for the nesting and the skip: an event is a repeat when the
+ * same player already has an earlier ANCHOR on this night whose bet is still held when the event arrives (`openUntilMs`
+ * says until when). Held to settlement (claude/kalshi-hold-to-settlement.md) that is until the anchor's bet settles, not
+ * the report window: a second item about the same player while the first bet still holds would buy the same lines again
+ * and count one outcome twice. Anchored, not chained: once an anchor's bet has settled, the next event for that player is
+ * an anchor of its own. Pass every event of the night, not the filtered rows. Returns repeat id -> anchor id.
  */
-export function repeatAnchors(events: KalshiNews[], windowMinutesOf: (anchor: KalshiNews) => number): Map<number, number> {
+export function repeatAnchors(events: KalshiNews[], openUntilMs: (anchor: KalshiNews) => number): Map<number, number> {
   const sorted = [...events].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts) || a.id - b.id)
   const anchors: KalshiNews[] = []
   const out = new Map<number, number>()
   for (const n of sorted) {
     const who = subjectOf(n)
-    const first = who
-      ? anchors.find((o) => subjectOf(o) === who && Date.parse(n.ts) - Date.parse(o.ts) < windowMinutesOf(o) * 60_000)
-      : undefined
+    const first = who ? anchors.find((o) => subjectOf(o) === who && Date.parse(n.ts) < openUntilMs(o)) : undefined
     if (first) out.set(n.id, first.id)
     else anchors.push(n)
   }
   return out
+}
+
+/**
+ * Until when an anchor's bet holds (epoch ms). A bet with lines holds until it settles: Infinity while any line is
+ * unsettled, its settle time once every line has one, and the report window for a settled bet whose settle time Kalshi
+ * never sent. An anchor with no bet (no report yet, no side, nothing to buy) holds nothing: the report window,
+ * as before, keeps a burst of news about one player together.
+ */
+export function anchorOpenUntil(anchor: KalshiNews, bet: EventBet | null, windowMinutes: number): number {
+  const windowEnd = Date.parse(anchor.ts) + windowMinutes * 60_000
+  if (!bet || !bet.side || bet.skipped || bet.lines.length === 0) return windowEnd
+  if (bet.settledAtMs != null) return bet.settledAtMs
+  if (bet.linesSettled === bet.lines.length) return windowEnd
+  return Infinity
 }
 
 /**
