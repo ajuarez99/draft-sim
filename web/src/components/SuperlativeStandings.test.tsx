@@ -243,4 +243,73 @@ describe('Teams view: click a team to see its own players (spec 058)', () => {
     expect(within(list).getByText('#2 trending')).toBeInTheDocument()
     expect(within(list).getByText('week 3 · waiver')).toBeInTheDocument()
   })
+
+  // ---- spec 080 ----
+
+  const emptySlot: SuperlativePlayerContribution = {
+    rank: 1, playerId: null, playerName: 'Empty slot', position: null, team: t1, value: 2, note: 'weeks 4, 9',
+  }
+
+  it('a null playerId renders as plain text, no link, in the Players view', () => {
+    mount(award('EMPTY_SEAT', { unit: 'SLOTS', playerContributions: [emptySlot, contrib(2, 'Amy', t1, 1)] }))
+    // Teams is the default view for EMPTY_SEAT; switch to Players.
+    return userEvent.setup().click(screen.getByRole('button', { name: 'Players' })).then(() => {
+      expect(screen.getByText('Empty slot')).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Empty slot' })).not.toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Amy' })).toBeInTheDocument()
+    })
+  })
+
+  it('a null playerId renders as plain text, no link, in the team drilldown', async () => {
+    const user = userEvent.setup()
+    mount(award('EMPTY_SEAT', { unit: 'SLOTS', playerContributions: [emptySlot] }))
+    await user.click(screen.getByRole('button', { name: /Alpha/ }))
+    const list = screen.getByRole('list', { name: 'Alpha: players' })
+    expect(within(list).getByText('Empty slot')).toBeInTheDocument()
+    expect(within(list).queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('FLEECED has no Players view, and its team drilldown lists trades that were not counted', async () => {
+    const user = userEvent.setup()
+    mount(award('FLEECED', {
+      standings: [standing(1, t1, -10)],
+      playerContributions: [contrib(1, 'Amy', t1, -10, 'to Bravo, week 5')],
+      detail: [{ type: 'TRADE_BALANCE', rosterId: 1, balance: -10, tradesCounted: 1,
+        notCounted: [{ txId: '9', week: 14, why: 'after the regular season ended' }] }],
+    }))
+    expect(screen.queryByRole('button', { name: 'Players' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Alpha/ }))
+    const list = screen.getByRole('list', { name: 'Alpha: players' })
+    expect(within(list).getByText('Not counted (week 14): after the regular season ended')).toBeInTheDocument()
+  })
+
+  it('FLEECED: a team that is not the holder and has only uncounted trades still opens to say why (CR-08)', async () => {
+    const user = userEvent.setup()
+    mount(award('FLEECED', {
+      standings: [standing(1, t1, -10), { rank: null, team: t2, value: null, note: '1 trade not counted', hasValue: false, missingReason: 'no counted trades' }],
+      playerContributions: [contrib(1, 'Amy', t1, -10, 'traded to Bravo, week 5')],
+      detail: [
+        { type: 'TRADE_BALANCE', rosterId: 1, balance: -10, tradesCounted: 1, notCounted: [] },
+        { type: 'TRADE_BALANCE', rosterId: 2, balance: 0, tradesCounted: 0,
+          notCounted: [{ txId: '8', week: 16, why: 'three-team trades aren\'t counted' }] },
+      ],
+    }))
+    await user.click(screen.getByRole('button', { name: /Bravo/ }))
+    const list = screen.getByRole('list', { name: 'Bravo: players' })
+    expect(within(list).getByText("Not counted (week 16): three-team trades aren't counted")).toBeInTheDocument()
+  })
+
+  it('FLEECED contribution rows use the supplied signed figure', async () => {
+    const user = userEvent.setup()
+    render(
+      <SuperlativeStandings
+        s={award('FLEECED', { standings: [standing(1, t1, -10)], playerContributions: [contrib(1, 'Amy', t1, -10)] })}
+        title="Fleeced" hue={200} leagueId="L1" sport="nba"
+        figure={(v) => standingFigure('FLEECED', 'POINTS', v)}
+        contributionFigure={(v) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)} points`}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /Alpha/ }))
+    expect(screen.getByText('−10.00 points')).toBeInTheDocument()
+  })
 })

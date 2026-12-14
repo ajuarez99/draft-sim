@@ -181,6 +181,10 @@ public class ExpectedWinsService {
         return toRecords(acc);
     }
 
+    private static int slot(MatchupResult.Outcome r) {
+        return r == MatchupResult.Outcome.WIN ? 0 : r == MatchupResult.Outcome.LOSS ? 1 : 2;
+    }
+
     private static Map<Integer, WinLossTie> toRecords(Map<Integer, int[]> acc) {
         Map<Integer, WinLossTie> out = new HashMap<>();
         acc.forEach((r, a) -> out.put(r, new WinLossTie(a[0], a[1], a[2])));
@@ -191,8 +195,8 @@ public class ExpectedWinsService {
     static Map<Integer, Double> actualWins(List<Game> games) {
         Map<Integer, Double> out = new HashMap<>();
         for (Game g : games) {
-            int cmp = Double.compare(g.aPoints(), g.bPoints());
-            double a = cmp > 0 ? 1 : cmp == 0 ? 0.5 : 0;
+            MatchupResult.Outcome r = MatchupResult.of(g.aPoints(), g.bPoints());
+            double a = r == MatchupResult.Outcome.WIN ? 1 : r == MatchupResult.Outcome.TIE ? 0.5 : 0;
             out.merge(g.aRosterId(), a, Double::sum);
             out.merge(g.bRosterId(), 1 - a, Double::sum);
         }
@@ -206,9 +210,9 @@ public class ExpectedWinsService {
     static Map<Integer, WinLossTie> headToHead(List<Game> games) {
         Map<Integer, int[]> acc = new HashMap<>();
         for (Game g : games) {
-            int cmp = Double.compare(g.aPoints(), g.bPoints());
-            acc.computeIfAbsent(g.aRosterId(), k -> new int[3])[cmp > 0 ? 0 : cmp < 0 ? 1 : 2]++;
-            acc.computeIfAbsent(g.bRosterId(), k -> new int[3])[cmp > 0 ? 1 : cmp < 0 ? 0 : 2]++;
+            MatchupResult.Outcome r = MatchupResult.of(g.aPoints(), g.bPoints());
+            acc.computeIfAbsent(g.aRosterId(), k -> new int[3])[slot(r)]++;
+            acc.computeIfAbsent(g.bRosterId(), k -> new int[3])[slot(r.opposite())]++;
         }
         return toRecords(acc);
     }

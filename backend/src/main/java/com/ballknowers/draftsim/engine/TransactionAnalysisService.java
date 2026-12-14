@@ -273,16 +273,8 @@ public class TransactionAnalysisService {
         }
 
         // F10: names for the ESPN players the matcher refused, one lookup for the whole season.
-        Set<String> espnIds = new LinkedHashSet<>();
-        for (LeagueTransactionRepository.Row r : rows) {
-            for (String json : List.of(r.addsJson(), r.dropsJson())) {
-                for (String k : readIdMap(json).keySet()) {
-                    if (k.startsWith(ESPN_KEY_PREFIX)) espnIds.add(k.substring(ESPN_KEY_PREFIX.length()));
-                }
-            }
-        }
-        Map<String, PlatformPlayerLinkRepository.Link> espnLinks = espnIds.isEmpty() ? Map.of()
-                : playerLinks.find("ESPN", sport.code(), espnIds);
+        Map<String, PlatformPlayerLinkRepository.Link> espnLinks =
+                ExternalPlayerNames.espnLinks(rows, playerLinks, sport.code());
 
         // Weekly positional ranks, computed once for the whole season.
         List<RosterWeekPointsRepository.WeekBreakdown> breakdowns =
@@ -342,8 +334,7 @@ public class TransactionAnalysisService {
                         ? Double.MAX_VALUE : a.added().postMoveRank())
                 .thenComparingInt(Add::week));
 
-        Map<String, String> externalNames = new HashMap<>();
-        espnLinks.forEach((id, link) -> externalNames.put(ESPN_KEY_PREFIX + id, link.externalName()));
+        Map<String, String> externalNames = ExternalPlayerNames.names(espnLinks);
         TradeVerdictService.Result verdicts = tradeVerdicts.forLeague(league, rows, breakdowns,
                 playersBySleeperId, nameByRoster, managerByRoster, rankByWeek, externalNames);
 

@@ -80,4 +80,34 @@ class NoSportNameInSuperlativesTest {
     void thePlayerGameIngestServiceNamesNoSport() throws Exception {
         assertNoSportName("src/main/java/com/ballknowers/draftsim/ingest/PlayerGameIngestService.java");
     }
+
+    @Test
+    void theStreaksNamesNoSport() throws Exception {
+        assertNoSportName("src/main/java/com/ballknowers/draftsim/engine/Streaks.java");
+    }
+
+    @Test
+    void theScoreSpreadNamesNoSport() throws Exception {
+        assertNoSportName("src/main/java/com/ballknowers/draftsim/engine/ScoreSpread.java");
+    }
+
+    @Test
+    void theDeadSlotsNamesNoSport() throws Exception {
+        assertNoSportName("src/main/java/com/ballknowers/draftsim/engine/DeadSlots.java");
+    }
+
+    @Test
+    void theTradeBalanceNamesNoSport() throws Exception {
+        assertNoSportName("src/main/java/com/ballknowers/draftsim/engine/TradeBalance.java");
+    }
+
+    @Test
+    void theMatchupResultNamesNoSport() throws Exception {
+        assertNoSportName("src/main/java/com/ballknowers/draftsim/engine/MatchupResult.java");
+    }
+
+    @Test
+    void theNewSeasonAwardsNamesNoSport() throws Exception {
+        assertNoSportName("src/main/java/com/ballknowers/draftsim/engine/NewSeasonAwards.java");
+    }
 }

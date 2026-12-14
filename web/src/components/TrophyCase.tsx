@@ -144,7 +144,8 @@ function SeasonAwards({ s, load }: { s: TrophySeason; load: Promise<Superlatives
     <>
       <div className="hof-awards-list">
         {/* Spec 051 F8: an unavailable Trending Tony (no history for a past season) is hidden here; the Awards page still explains it. */}
-        {d.superlatives.filter((a) => !(a.kind === 'TRENDING_TONY' && !a.available)).map((a, i, shown) => (
+        {/* Spec 080 F18: EMPTY_SEAT and FLEECED are hidden the same way when their data never loaded. */}
+        {d.superlatives.filter((a) => !(HIDE_WHEN_UNAVAILABLE.has(a.kind) && !a.available)).map((a, i, shown) => (
           <article key={a.kind} className="hof-award" style={{ ['--sl-hue' as string]: hueForIndex(i, shown.length) }}>
             <h5 className="hof-award-title">{TITLES[a.kind]?.title ?? a.kind}</h5>
             <AwardWinners s={a} hue={hueForIndex(i, shown.length)} sport={d.sport} leagueId={d.leagueSleeperId} throughWeek={d.throughWeek} />
@@ -157,6 +158,8 @@ function SeasonAwards({ s, load }: { s: TrophySeason; load: Promise<Superlatives
     </>
   )
 }
+
+const HIDE_WHEN_UNAVAILABLE = new Set<string>(['TRENDING_TONY', 'EMPTY_SEAT', 'FLEECED'])
 
 /** The table itself, for a payload already in hand. Exported for the tests. */
 export function TrophyCaseTable({ data }: { data: TrophyCaseData }) {

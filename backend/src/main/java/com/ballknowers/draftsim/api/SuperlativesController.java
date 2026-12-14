@@ -414,94 +414,148 @@ public class SuperlativesController {
      */
     private static Map<String, Object> detailRow(SeasonSuperlativesService.DetailRow d) {
         Map<String, Object> m = new LinkedHashMap<>();
-        if (d instanceof SeasonSuperlativesService.WeekScoreDetail w) {
-            m.put("type", "WEEK_SCORE");
-            m.put("week", w.week());
-            m.put("rosterId", w.rosterId());
-            m.put("points", w.points());
-        } else if (d instanceof SeasonSuperlativesService.GameDetail g) {
-            m.put("type", "GAME");
-            m.put("week", g.week());
-            m.put("rosterId", g.rosterId());
-            m.put("opponentRosterId", g.opponentRosterId());
-            m.put("opponentTeamName", g.opponentTeamName());
-            m.put("points", g.points());
-            m.put("opponentPoints", g.opponentPoints());
-            m.put("margin", g.margin());
-        } else if (d instanceof SeasonSuperlativesService.LuckDetail l) {
-            m.put("type", "LUCK");
-            m.put("rosterId", l.rosterId());
-            m.put("actualWins", l.actualWins());
-            m.put("expectedWins", l.expectedWins());
-            m.put("winsAboveExpected", l.winsAboveExpected());
-            m.put("swingWeeks", l.swingWeeks());
-            m.put("fromWeek", l.fromWeek());
-            m.put("throughWeek", l.throughWeek());
-            m.put("reading", l.reading());
-        } else if (d instanceof SeasonSuperlativesService.BenchTotalDetail b) {
-            m.put("type", "BENCH_TOTAL");
-            m.put("rosterId", b.rosterId());
-            m.put("pointsLeft", b.pointsLeft());
-            m.put("weeksCounted", b.weeksCounted());
-            m.put("fromWeek", b.fromWeek());
-            m.put("throughWeek", b.throughWeek());
-            Map<String, Object> biggest = null;
-            if (b.biggestWeek() != null) {
-                biggest = new LinkedHashMap<>();
-                biggest.put("week", b.biggestWeek().week());
-                biggest.put("pointsLeft", b.biggestWeek().pointsLeft());
+        switch (d) {
+            case SeasonSuperlativesService.WeekScoreDetail w -> {
+                m.put("type", "WEEK_SCORE");
+                m.put("week", w.week());
+                m.put("rosterId", w.rosterId());
+                m.put("points", w.points());
+            }
+            case SeasonSuperlativesService.GameDetail g -> {
+                m.put("type", "GAME");
+                m.put("week", g.week());
+                m.put("rosterId", g.rosterId());
+                m.put("opponentRosterId", g.opponentRosterId());
+                m.put("opponentTeamName", g.opponentTeamName());
+                m.put("points", g.points());
+                m.put("opponentPoints", g.opponentPoints());
+                m.put("margin", g.margin());
+            }
+            case SeasonSuperlativesService.LuckDetail l -> {
+                m.put("type", "LUCK");
+                m.put("rosterId", l.rosterId());
+                m.put("actualWins", l.actualWins());
+                m.put("expectedWins", l.expectedWins());
+                m.put("winsAboveExpected", l.winsAboveExpected());
+                m.put("swingWeeks", l.swingWeeks());
+                m.put("fromWeek", l.fromWeek());
+                m.put("throughWeek", l.throughWeek());
+                m.put("reading", l.reading());
+            }
+            case SeasonSuperlativesService.BenchTotalDetail b -> {
+                m.put("type", "BENCH_TOTAL");
+                m.put("rosterId", b.rosterId());
+                m.put("pointsLeft", b.pointsLeft());
+                m.put("weeksCounted", b.weeksCounted());
+                m.put("fromWeek", b.fromWeek());
+                m.put("throughWeek", b.throughWeek());
+                Map<String, Object> biggest = null;
+                if (b.biggestWeek() != null) {
+                    biggest = new LinkedHashMap<>();
+                    biggest.put("week", b.biggestWeek().week());
+                    biggest.put("pointsLeft", b.biggestWeek().pointsLeft());
             }
             m.put("biggestWeek", biggest);
-        } else if (d instanceof SeasonSuperlativesService.PickupDetail p) {
-            m.put("type", "PICKUP");
-            m.put("playerId", p.playerId());
-            m.put("playerName", p.playerName());
-            m.put("position", p.position());
-            m.put("rosterId", p.rosterId());
-            m.put("addedWeek", p.addedWeek());
-            m.put("addType", p.addType());
-            m.put("startedWeeks", p.startedWeeks());
-            m.put("points", p.points());
-        } else if (d instanceof SeasonSuperlativesService.AbsenceDetail a) {
-            m.put("type", "ABSENCE");
-            m.put("playerId", a.playerId());
-            m.put("playerName", a.playerName());
-            m.put("position", a.position());
-            m.put("rosterId", a.rosterId());
-            m.put("weeksMissed", a.weeksMissed());
-            m.put("gamesMissed", a.gamesMissed());
-            m.put("pointsPerGame", a.pointsPerGame());
-            m.put("estimatedPointsLost", a.estimatedPointsLost());
-            m.put("estimated", a.estimated());
-        } else if (d instanceof SeasonSuperlativesService.ConductDetail c) {
-            m.put("type", "CONDUCT");
-            m.put("playerId", c.playerId());
-            m.put("playerName", c.playerName());
-            m.put("rosterId", c.rosterId());
-            m.put("source", c.source());
-            m.put("weeks", c.weeks());
-            m.put("reason", c.reason());
-        } else if (d instanceof SeasonSuperlativesService.AddDetail a) {
-            m.put("type", "ADD");
-            m.put("playerId", a.playerId());
-            m.put("week", a.week());
-            m.put("rosterId", a.rosterId());
-            m.put("teamName", a.teamName());
-            m.put("avatarId", a.avatarId());
-            m.put("addType", a.addType());
-            m.put("faabBid", a.faabBid());
-        } else if (d instanceof SeasonSuperlativesService.TrendingPickupDetail t) {
-            // Spec 051: position is nullable, so this map is never Map.of.
-            m.put("type", "TRENDING_PICKUP");
-            m.put("playerId", t.playerId());
-            m.put("playerName", t.playerName());
-            m.put("position", t.position());
-            m.put("rosterId", t.rosterId());
-            m.put("week", t.week());
-            m.put("addType", t.addType());
-            m.put("trendingRank", t.trendingRank());
-            m.put("addCount", t.addCount());
-            m.put("snapshotAt", t.snapshotAt() == null ? null : t.snapshotAt().toInstant().toString());
+            }
+            case SeasonSuperlativesService.PickupDetail p -> {
+                m.put("type", "PICKUP");
+                m.put("playerId", p.playerId());
+                m.put("playerName", p.playerName());
+                m.put("position", p.position());
+                m.put("rosterId", p.rosterId());
+                m.put("addedWeek", p.addedWeek());
+                m.put("addType", p.addType());
+                m.put("startedWeeks", p.startedWeeks());
+                m.put("points", p.points());
+            }
+            case SeasonSuperlativesService.AbsenceDetail a -> {
+                m.put("type", "ABSENCE");
+                m.put("playerId", a.playerId());
+                m.put("playerName", a.playerName());
+                m.put("position", a.position());
+                m.put("rosterId", a.rosterId());
+                m.put("weeksMissed", a.weeksMissed());
+                m.put("gamesMissed", a.gamesMissed());
+                m.put("pointsPerGame", a.pointsPerGame());
+                m.put("estimatedPointsLost", a.estimatedPointsLost());
+                m.put("estimated", a.estimated());
+            }
+            case SeasonSuperlativesService.ConductDetail c -> {
+                m.put("type", "CONDUCT");
+                m.put("playerId", c.playerId());
+                m.put("playerName", c.playerName());
+                m.put("rosterId", c.rosterId());
+                m.put("source", c.source());
+                m.put("weeks", c.weeks());
+                m.put("reason", c.reason());
+            }
+            case SeasonSuperlativesService.AddDetail a -> {
+                m.put("type", "ADD");
+                m.put("playerId", a.playerId());
+                m.put("week", a.week());
+                m.put("rosterId", a.rosterId());
+                m.put("teamName", a.teamName());
+                m.put("avatarId", a.avatarId());
+                m.put("addType", a.addType());
+                m.put("faabBid", a.faabBid());
+            }
+            case SeasonSuperlativesService.TrendingPickupDetail t -> {
+                // Spec 051: position is nullable, so this map is never Map.of.
+                m.put("type", "TRENDING_PICKUP");
+                m.put("playerId", t.playerId());
+                m.put("playerName", t.playerName());
+                m.put("position", t.position());
+                m.put("rosterId", t.rosterId());
+                m.put("week", t.week());
+                m.put("addType", t.addType());
+                m.put("trendingRank", t.trendingRank());
+                m.put("addCount", t.addCount());
+                m.put("snapshotAt", t.snapshotAt() == null ? null : t.snapshotAt().toInstant().toString());
+            }
+            case SeasonSuperlativesService.StreakDetail k -> {
+                m.put("type", "STREAK");
+                m.put("rosterId", k.rosterId());
+                m.put("runType", k.runType());
+                m.put("length", k.length());
+                m.put("fromWeek", k.fromWeek());
+                m.put("throughWeek", k.throughWeek());
+                m.put("active", k.active());
+                m.put("throughWeekFinal", k.throughWeekFinal());
+            }
+            case SeasonSuperlativesService.SpreadDetail sp -> {
+                m.put("type", "SPREAD");
+                m.put("rosterId", sp.rosterId());
+                m.put("weeks", sp.weeks());
+                m.put("mean", sp.mean());
+                m.put("sd", sp.sd());
+                m.put("cvPct", sp.cvPct());
+                m.put("rawCvPct", sp.rawCvPct());
+            }
+            case SeasonSuperlativesService.DeadSlotTotalDetail ds -> {
+                m.put("type", "DEAD_SLOTS");
+                m.put("rosterId", ds.rosterId());
+                m.put("slots", ds.slots());
+                m.put("weeksWithDeadSlot", ds.weeksWithDeadSlot());
+                m.put("byReason", ds.byReason() == null ? null : new LinkedHashMap<>(ds.byReason()));
+                m.put("unjudged", ds.unjudged());
+            }
+            case SeasonSuperlativesService.TradeBalanceDetail tb -> {
+                m.put("type", "TRADE_BALANCE");
+                m.put("rosterId", tb.rosterId());
+                m.put("balance", tb.balance());
+                m.put("tradesCounted", tb.tradesCounted());
+                List<Map<String, Object>> notCounted = new ArrayList<>();
+                if (tb.notCounted() != null) {
+                    for (SeasonSuperlativesService.NotCountedTrade n : tb.notCounted()) {
+                        Map<String, Object> nm = new LinkedHashMap<>();
+                        nm.put("txId", n.txId());
+                        nm.put("week", n.week());
+                        nm.put("why", n.why());
+                        notCounted.add(nm);
+                    }
+                }
+                m.put("notCounted", notCounted);
+            }
         }
         return m;
     }
