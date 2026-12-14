@@ -4,6 +4,7 @@ import com.ballknowers.draftsim.domain.Platform;
 import com.ballknowers.draftsim.domain.Player;
 import com.ballknowers.draftsim.domain.Position;
 import com.ballknowers.draftsim.domain.Sport;
+import com.ballknowers.draftsim.ingest.SportSchedule;
 import com.ballknowers.draftsim.sport.SportRules;
 import com.ballknowers.draftsim.sport.SportRulesRegistry;
 import com.ballknowers.draftsim.store.*;
@@ -13,6 +14,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.*;
 import java.util.function.Predicate;
@@ -57,6 +59,7 @@ public class SeasonSuperlativesService {
     private final LeagueConductRepository conduct;
     private final SportTrendingRepository sportTrending;
     private final WeekScoreResolver scoreResolver;
+    private final SportScheduleRepository schedules;
 
     public SeasonSuperlativesService(LeagueRepository leagues, LeagueSeasonResolver seasons,
                                      RosterWeekPointsRepository weekPoints, LeagueMatchupRepository matchups,
@@ -67,7 +70,7 @@ public class SeasonSuperlativesService {
                                      PlayerAbsenceRepository absences, PlayerGameRepository games,
                                      GameScoringService gameScoring, StatusCaptureRepository statusCaptures,
                                      LeagueConductRepository conduct, SportTrendingRepository sportTrending,
-                                     WeekScoreResolver scoreResolver) {
+                                     WeekScoreResolver scoreResolver, SportScheduleRepository schedules) {
         this.leagues = leagues;
         this.seasons = seasons;
         this.weekPoints = weekPoints;
@@ -87,6 +90,7 @@ public class SeasonSuperlativesService {
         this.conduct = conduct;
         this.sportTrending = sportTrending;
         this.scoreResolver = scoreResolver;
+        this.schedules = schedules;
     }
 
     // --------------------------------------------------------------- shapes
@@ -782,15 +786,35 @@ public class SeasonSuperlativesService {
             starterWeeks.add(new WaiverPickupAttribution.StarterWeek(w.week(), w.rosterId(), w.starters(), w.playersPoints()));
         }
 
-        Coverage coverage = excludedWeeks.isEmpty() ? null : new Coverage(
-                coveredWeeks.size(), excludedWeeks.size(),
+        // Amended 2026-12-14: preseason adds don't count, judged against opening day from the stored
+        // schedule. With no schedule stored there is no cutoff, and the card says so rather than
+        // quietly crediting post-draft adds as waiver finds.
+        Instant seasonOpensAt = seasonOpensAt(schedules.forSeason(league.sport().code(), league.season()));
+        List<String> reasons = new ArrayList<>(
                 excludedWeeks.stream().map(w -> "week " + w + ": no stored starters").toList());
+        if (seasonOpensAt == null) {
+            reasons.add("no game schedule stored, so adds made before opening day are counted too");
+        }
+        Coverage coverage = reasons.isEmpty() ? null
+                : new Coverage(coveredWeeks.size(), excludedWeeks.size(), reasons);
 
         Map<Integer, WaiverPickupAttribution.RosterTotal> byRoster =
-                WaiverPickupAttribution.attribute(txRows, starterWeeks);
+                WaiverPickupAttribution.attribute(txRows, starterWeeks, seasonOpensAt);
 
         return waiverWinners(byRoster, coverage, early, rosterIds, playersBySleeperId,
                 nameByRoster, avatarByRoster, managerByRoster);
+    }
+
+    /**
+     * Midnight US Eastern at the start of the season's first game date, or {@code null} when no game
+     * has a date. Sleeper's schedule dates are Eastern local dates (V36's measured note), so an add
+     * any time on opening day itself still counts.
+     */
+    static Instant seasonOpensAt(List<SportSchedule.Game> games) {
+        return games.stream().map(SportSchedule.Game::date).filter(Objects::nonNull)
+                .min(Comparator.naturalOrder())
+                .map(d -> d.atStartOfDay(ZoneId.of("America/New_York")).toInstant())
+                .orElse(null);
     }
 
     /**

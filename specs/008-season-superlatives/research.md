@@ -166,6 +166,25 @@ The rule counts only weeks where the player was actually *started*, so an off-by
 only matter if a player was started in the same week the add was recorded. Check one real case in
 the quickstart.
 
+**Amended 2026-12-14** (Allan, reviewing the live NBA 2026 award). Rule 2 was too generous in two
+ways, so two conditions now sit on top of it, both applied to the same most-recent-arrival row:
+
+4. **Preseason adds never count**: the row's `created_at` must be on or after midnight US Eastern of
+   the season's first game date in `sport_schedule`. The case: Jalen Smith, added 8 minutes after
+   the draft ended, credited as a waiver find. It has to be a timestamp, not a week: **measured**,
+   Sleeper files every NBA 2026 add from the draft (10-10) through opening week under week 1, the
+   same week number as real week-1 pickups. With no schedule stored there is no cutoff, and the
+   card's coverage line says so.
+5. **A pickup counts for 6 weeks**, the add's own week included (`PICKUP_WINDOW_WEEKS`, hand-set
+   from Allan's "6-8 weeks", not fitted). The case: Moussa Diabaté, started every week since a
+   week-1 pickup, so by week 9 the award was mostly crediting a roster regular. A drop and re-add
+   is a new row, so it starts a new window.
+
+Considered and kept as it was: Jeremiah Fears, added week 2 and traded week 8. The team that found
+him keeps the weeks it started him (now limited by rule 5); the team that traded for him gets
+nothing, as rule 3 already says. Applies to every season the page shows, past ones included, so
+past winners can change.
+
 ## R9 — Missed games: what Sleeper actually reports (US4)
 
 **Measured** on `GET https://api.sleeper.app/stats/{sport}/player/{id}?season_type=regular&season=S&grouping=week`

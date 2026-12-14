@@ -26,10 +26,30 @@ import java.util.*;
  * commissioner-moved has a more recent, disqualifying transaction; a
  * drop-and-re-add is just two different weeks each finding their own most
  * recent transaction, so nothing is ever double-counted within one week.
+ *
+ * <p><b>Amended 2026-12-14</b> (Allan, reviewing the live NBA 2026 award): two more
+ * rules on top of R8, both applied to that same most-recent-arrival transaction.
+ * <ul>
+ *   <li><b>Preseason adds never count.</b> An add made before opening day is one
+ *       more draft pick from the leftovers, not a waiver find (Jalen Smith, added
+ *       eight minutes after the draft ended). This has to use the add's timestamp:
+ *       Sleeper files every preseason add under week 1, the same week number as a
+ *       real week-1 pickup (measured on the NBA 2026 league).</li>
+ *   <li><b>A pickup counts for {@link #PICKUP_WINDOW_WEEKS} weeks</b>, starting with
+ *       the week it was added. After that he is just a player on the roster.</li>
+ * </ul>
  */
 public final class WaiverPickupAttribution {
 
     private WaiverPickupAttribution() {}
+
+    /**
+     * How many weeks a pickup's starts count, the add's own week included: an add in
+     * week 3 counts weeks 3 through 8. Hand-set and arbitrary (Allan's call, 2026-12-14,
+     * between his "6-8 weeks"), not fitted to anything. web/src/awardTitles.ts prints
+     * this number in the award's note; change both together.
+     */
+    public static final int PICKUP_WINDOW_WEEKS = 6;
 
     /** One roster's stored starters and per-player points for one week, already parsed out of the JSON columns. */
     public record StarterWeek(int week, int rosterId, Set<String> starterIds, Map<String, Double> playersPoints) {}
@@ -86,9 +106,14 @@ public final class WaiverPickupAttribution {
      *                     via {@link #completedAdds})
      * @param starterWeeks every (week, roster)'s stored starters and points, already bounded to
      *                     whatever window the caller wants (T039 bounds this to the season window)
+     * @param seasonOpensAt the start of opening day; a WAIVER/FREE_AGENT add created before it never
+     *                     counts. {@code null} only when no schedule is stored for the season, and then
+     *                     the caller must say on the award that preseason adds were not filtered out.
+     *                     Deliberately no overload without it: a missing cutoff is a fact about the
+     *                     data, not a default.
      */
     public static Map<Integer, RosterTotal> attribute(List<LeagueTransactionRepository.Row> transactions,
-                                                       List<StarterWeek> starterWeeks) {
+                                                       List<StarterWeek> starterWeeks, Instant seasonOpensAt) {
         List<CompletedAdd> parsed = completedAdds(transactions);
 
         // (rosterId + ":" + playerId) -> startedWeek -> which transaction won that week's lookup.
@@ -104,6 +129,8 @@ public final class WaiverPickupAttribution {
                 }
                 if (best == null) continue; // drafted, or never stored as added to this roster
                 if (!"WAIVER".equals(best.type()) && !"FREE_AGENT".equals(best.type())) continue;
+                if (isPreseason(best, seasonOpensAt)) continue;
+                if (sw.week() - best.week() >= PICKUP_WINDOW_WEEKS) continue; // the pickup has expired
 
                 String key = sw.rosterId() + ":" + playerId;
                 usedByKey.computeIfAbsent(key, k -> new TreeMap<>())
@@ -142,6 +169,11 @@ public final class WaiverPickupAttribution {
             out.put(e.getKey(), new RosterTotal(e.getKey(), round2(total), contributions));
         }
         return out;
+    }
+
+    /** Added before opening day. An add with no stored time can't be placed, so it is not excluded. */
+    private static boolean isPreseason(CompletedAdd add, Instant seasonOpensAt) {
+        return seasonOpensAt != null && add.createdAt() != null && add.createdAt().isBefore(seasonOpensAt);
     }
 
     /** {@code candidate} beats {@code current} when it's later by (week, createdAt); a null createdAt sorts first. */

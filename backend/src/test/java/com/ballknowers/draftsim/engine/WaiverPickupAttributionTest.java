@@ -42,7 +42,7 @@ class WaiverPickupAttributionTest {
         List<Row> txs = List.of();
         List<StarterWeek> weeks = List.of(starters(1, 1, Map.of("100", 20.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertTrue(result.isEmpty(), "no counted pickup, so no roster total at all");
     }
@@ -53,7 +53,7 @@ class WaiverPickupAttributionTest {
                 tx(1, "t1", "WAIVER", "complete", 1, "{\"100\":1}", Instant.parse("2026-09-01T00:00:00Z")));
         List<StarterWeek> weeks = List.of(starters(2, 1, Map.of("100", 15.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         RosterTotal total = result.get(1);
         assertNotNull(total);
@@ -72,7 +72,7 @@ class WaiverPickupAttributionTest {
                 tx(1, "t1", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-09-01T00:00:00Z")));
         List<StarterWeek> weeks = List.of(starters(1, 1, Map.of("100", 12.5), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertEquals(12.5, result.get(1).totalPoints(), 1e-9);
         assertEquals("FREE_AGENT", result.get(1).contributions().get(0).addType());
@@ -86,7 +86,7 @@ class WaiverPickupAttributionTest {
         // Player started by roster 2 (the new team) in week 4, after the trade.
         List<StarterWeek> weeks = List.of(starters(4, 2, Map.of("100", 18.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertTrue(result.isEmpty(), "the most recent arrival on roster 2 is a TRADE, which never counts");
     }
@@ -102,7 +102,7 @@ class WaiverPickupAttributionTest {
                 starters(1, 1, Map.of("100", 10.0), "100"),
                 starters(3, 1, Map.of("100", 20.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         RosterTotal total = result.get(1);
         assertEquals(30.0, total.totalPoints(), 1e-9, "both stints' started weeks count, summed once each");
@@ -117,7 +117,7 @@ class WaiverPickupAttributionTest {
                 tx(1, "t1", "COMMISSIONER", "complete", 1, "{\"100\":1}", Instant.parse("2026-09-01T00:00:00Z")));
         List<StarterWeek> weeks = List.of(starters(1, 1, Map.of("100", 9.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertTrue(result.isEmpty());
     }
@@ -128,7 +128,7 @@ class WaiverPickupAttributionTest {
                 tx(1, "t1", "WAIVER", "failed", 1, "{\"100\":1}", Instant.parse("2026-09-01T00:00:00Z")));
         List<StarterWeek> weeks = List.of(starters(1, 1, Map.of("100", 9.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertTrue(result.isEmpty(), "status != complete never counts (research R8)");
     }
@@ -139,7 +139,7 @@ class WaiverPickupAttributionTest {
                 tx(3, "t1", "WAIVER", "complete", 1, "{\"100\":1}", Instant.parse("2026-09-20T00:00:00Z")));
         List<StarterWeek> weeks = List.of(starters(3, 1, Map.of("100", 22.0), "100"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertEquals(22.0, result.get(1).totalPoints(), 1e-9, "week <= w includes week == w");
     }
@@ -155,7 +155,7 @@ class WaiverPickupAttributionTest {
                 starters(2, 1, Map.of("100", 10.0), "100"),
                 starters(2, 2, Map.of("200", 40.0), "200"));
 
-        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks);
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, null);
 
         assertTrue(result.get(2).totalPoints() > result.get(1).totalPoints());
     }
@@ -223,5 +223,112 @@ class WaiverPickupAttributionTest {
         assertEquals(2, out.size());
         assertEquals(12, out.get(0).faabBid());
         assertNull(out.get(1).faabBid());
+    }
+
+    // ------------------------------------------- amended 2026-12-14: preseason cutoff + pickup window
+
+    /** NBA 2026's opening day (2026-10-20), midnight US Eastern. */
+    private static final Instant OPENS = Instant.parse("2026-10-20T04:00:00Z");
+
+    @Test
+    void preseasonAddIsNotCountedButAnOpeningDayAddIs() {
+        // Both filed under week 1, as Sleeper does: the week number cannot tell them apart.
+        // "100" is the Jalen Smith case (added minutes after the draft); "200" was added on opening day.
+        List<Row> txs = List.of(
+                tx(1, "t1", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-10-10T22:50:34Z")),
+                tx(1, "t2", "FREE_AGENT", "complete", 1, "{\"200\":1}", Instant.parse("2026-10-20T15:55:19Z")));
+        List<StarterWeek> weeks = List.of(
+                starters(1, 1, Map.of("100", 30.0, "200", 10.0), "100", "200"),
+                starters(2, 1, Map.of("100", 30.0, "200", 10.0), "100", "200"));
+
+        RosterTotal total = WaiverPickupAttribution.attribute(txs, weeks, OPENS).get(1);
+
+        assertEquals(20.0, total.totalPoints(), 1e-9, "only the opening-day add counts, both weeks");
+        assertEquals(List.of("200"), total.contributions().stream().map(PlayerContribution::playerId).toList());
+    }
+
+    @Test
+    void addOneSecondBeforeOpeningDayIsPreseason() {
+        List<Row> txs = List.of(
+                tx(1, "t1", "WAIVER", "complete", 1, "{\"100\":1}", OPENS.minusSeconds(1)),
+                tx(1, "t2", "WAIVER", "complete", 2, "{\"100\":2}", OPENS));
+        // Same player on two rosters only to compare the two timestamps side by side.
+        List<StarterWeek> weeks = List.of(
+                starters(1, 1, Map.of("100", 8.0), "100"),
+                starters(1, 2, Map.of("100", 8.0), "100"));
+
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, OPENS);
+
+        assertNull(result.get(1), "one second before opening day is still preseason");
+        assertEquals(8.0, result.get(2).totalPoints(), 1e-9, "an add at the cutoff instant counts");
+    }
+
+    @Test
+    void noScheduleMeansNoCutoffSoAPreseasonAddStillCounts() {
+        List<Row> txs = List.of(
+                tx(1, "t1", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-10-10T22:50:34Z")));
+        List<StarterWeek> weeks = List.of(starters(1, 1, Map.of("100", 30.0), "100"));
+
+        assertEquals(30.0, WaiverPickupAttribution.attribute(txs, weeks, null).get(1).totalPoints(), 1e-9);
+    }
+
+    @Test
+    void pickupCountsForSixWeeksIncludingTheAddWeekThenExpires() {
+        // The Diabate case: picked up in week 1 (after opening day) and started every week since.
+        List<Row> txs = List.of(
+                tx(1, "t1", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-10-26T04:03:28Z")));
+        List<StarterWeek> weeks = new java.util.ArrayList<>();
+        for (int w = 1; w <= 9; w++) weeks.add(starters(w, 1, Map.of("100", 10.0), "100"));
+
+        PlayerContribution pc = WaiverPickupAttribution.attribute(txs, weeks, OPENS).get(1).contributions().get(0);
+
+        assertEquals(WaiverPickupAttribution.PICKUP_WINDOW_WEEKS, 6);
+        assertEquals(List.of(1, 2, 3, 4, 5, 6), pc.startedWeeks(), "weeks 7-9 are past the window");
+        assertEquals(60.0, pc.points(), 1e-9);
+    }
+
+    @Test
+    void windowRunsFromTheAddWeekNotTheSeasonStart() {
+        List<Row> txs = List.of(
+                tx(5, "t1", "WAIVER", "complete", 1, "{\"100\":1}", Instant.parse("2026-11-20T00:00:00Z")));
+        List<StarterWeek> weeks = List.of(
+                starters(10, 1, Map.of("100", 7.0), "100"),
+                starters(11, 1, Map.of("100", 7.0), "100"));
+
+        PlayerContribution pc = WaiverPickupAttribution.attribute(txs, weeks, OPENS).get(1).contributions().get(0);
+
+        assertEquals(List.of(10), pc.startedWeeks(), "added week 5 counts weeks 5-10");
+    }
+
+    @Test
+    void dropAndReAddStartsANewWindow() {
+        List<Row> txs = List.of(
+                tx(1, "t1", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-10-26T00:00:00Z")),
+                tx(8, "t2", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-12-08T00:00:00Z")));
+        List<StarterWeek> weeks = List.of(
+                starters(7, 1, Map.of("100", 5.0), "100"),   // first pickup expired
+                starters(8, 1, Map.of("100", 5.0), "100"));  // second pickup, its own week 1
+
+        PlayerContribution pc = WaiverPickupAttribution.attribute(txs, weeks, OPENS).get(1).contributions().get(0);
+
+        assertEquals(List.of(8), pc.startedWeeks());
+    }
+
+    @Test
+    void fearsCase_pickupTeamKeepsItsWeeksAndTheTradeTeamGetsNothing() {
+        // Added week 2 by roster 1, traded to roster 2 in week 8 (measured on NBA 2026).
+        List<Row> txs = List.of(
+                tx(2, "t1", "FREE_AGENT", "complete", 1, "{\"100\":1}", Instant.parse("2026-10-29T13:42:05Z")),
+                tx(8, "t2", "TRADE", "complete", null, "{\"100\":2}", Instant.parse("2026-12-10T23:44:32Z")));
+        List<StarterWeek> weeks = List.of(
+                starters(3, 1, Map.of("100", 20.0), "100"),
+                starters(7, 1, Map.of("100", 20.0), "100"),
+                starters(8, 1, Map.of("100", 20.0), "100"),  // pickup window over; also gone by now
+                starters(9, 2, Map.of("100", 20.0), "100"));
+
+        Map<Integer, RosterTotal> result = WaiverPickupAttribution.attribute(txs, weeks, OPENS);
+
+        assertEquals(List.of(3, 7), result.get(1).contributions().get(0).startedWeeks());
+        assertNull(result.get(2), "a trade arrival never counts");
     }
 }
