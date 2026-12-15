@@ -7,6 +7,8 @@
 > with a balance, holders first (CR-08). Each of those names the weeks it leaves out in `coverage.reasons`
 > ("week 14 isn't final yet, so it isn't counted").
 
+> **Amended after merge (2026-12-14, Allan's call):** FLEECED ranks only teams with at least 2 counted trades (`NewSeasonAwards.MIN_TRADES`, hand-set). A team below it is an unranked row: `missingReason` "needs 2 counted trades (a hand-set floor)", `note` "−45.00 net points on 1 trade". When trades were counted but no team reaches the floor, `emptyReason` is "no team has 2 counted trades yet (a hand-set floor)"; when every team at the floor is level or ahead but a team under it is behind, it is "no team with 2 counted trades is behind (a hand-set floor)".
+>
 > **Amended after review (2026-12-14):** see plan.md §"Amended after review" (F1–F21). Where the two disagree, plan.md wins: FLEECED not-counted trades are NOT value-0 contribution rows — they travel in `TradeBalanceDetail.notCounted` and the standings note (F4); `byReason` keys are `EMPTY`, `DID_NOT_PLAY`, `NO_GAME` (F8); EMPTY_SEAT unavailable reasons are "Game-by-game records for this season haven't loaded yet." (Embiid's never-walked gate, F14) and "Lineups aren't stored for this league." (F12); FLEECED is also unavailable when no week has per-player points (F12).
 
 Extends `specs/051-trending-tony-award/contracts/superlatives-api.md`. The endpoint, its auth and the top-level

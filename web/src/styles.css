@@ -2263,7 +2263,17 @@ button.on-clock-identity:focus-visible { outline: 2px solid var(--brand); outlin
    */
   .app { height: auto; min-height: 100vh; }
   .app-shell { min-height: 100vh; }
-  .app-main { overflow-y: visible; }
+  /* The pane grows to its content and the document scrolls it. With the
+     desktop `flex: 1 1 0` it stayed viewport-minus-header tall while its
+     content overflowed it, so its bottom padding (the bottom bar's clearance)
+     sat at the old fold and every long page ended flush with the document's
+     bottom, its last 56px under the fixed bar (measured 2026-12-14 on eleven
+     league pages and the live draft room). This was once opt-in per page via
+     `.content.scrolls`; it is site-wide now. Pages that size an inner scroller
+     to the pane still get it: their `flex: 1 1 0` children add no content
+     height, so the pane stays at its viewport-filling minimum
+     (`flex-grow: 1`) unless real content outgrows it. */
+  .app-main { overflow-y: visible; flex: 1 0 auto; }
   /* The board is the one thing that was relying on the pane's fixed height
      for its own: `.board-scroll`'s 200px floor is a floor, not a size, and
      with the page scrolling it would have become the board's whole height. */
@@ -2630,13 +2640,6 @@ button.on-clock-identity:focus-visible { outline: 2px solid var(--brand); outlin
 .content.scrolls { overflow-x: clip; }
 @media (max-width: 700px) {
   .content.scrolls { -webkit-overflow-scrolling: touch; }
-  /* With `clip` the document scrolls again, but `.app-main` (flex: 1 1 0) is
-     still only viewport-minus-header tall while its content overflows it, so
-     its 32px bottom padding sat at the old fold and the page ended flush
-     against the last row (measured). Let a stacked page's pane grow to its
-     content. Scoped to `.scrolls` pages: the draft pages rely on the pane's
-     fixed height. */
-  .app-main:has(> .content.scrolls) { flex: 1 0 auto; }
 }
 
 @media (max-width: 700px) {
