@@ -4683,10 +4683,14 @@ export type TradeLabCell = {
   /** Set with SAT_CREDITED_GAME. */
   gamesPlayed: number | null
   /** A provable lock in a lock-in league. */
-  lock: { gameDate: string | null; lastGamePoints: number } | null
+  lock: TradeLabLock | null
 }
 
-export type TradeLabPickup = { playerId: string; name: string; points: number }
+/** A provable lock on one player in one week; gameDate is null when only an earlier game is known. */
+export type TradeLabLock = { gameDate: string | null; lastGamePoints: number }
+
+/** `lock` is the same provable lock a give/get cell carries, for the pickup the trade would cost. */
+export type TradeLabPickup = { playerId: string; name: string; points: number; lock: TradeLabLock | null }
 
 export type TradeLabScoreSource = 'FEED' | 'OFFICIAL' | 'COMMISSIONER'
 

@@ -202,7 +202,7 @@ describe('TradeLab', () => {
         spotsLost: 1,
         weeks: [
           week(1, {
-            pickups: [{ playerId: 'p9', name: 'Some Streamer', points: 18.5 }],
+            pickups: [{ playerId: 'p9', name: 'Some Streamer', points: 18.5, lock: null }],
             pickupsMade: 3,
             pickupsVisible: 1,
             giveTotal: 71,
@@ -215,6 +215,31 @@ describe('TradeLab', () => {
     expect(screen.getByText('+ Some Streamer')).toBeInTheDocument()
     expect(screen.getByText('18.5')).toBeInTheDocument()
     expect(screen.getByText('3 pickups made, 1 visible')).toBeInTheDocument()
+  })
+
+  it('prints a provable lock next to the pickup it belongs to, and nothing on an unlocked pickup', async () => {
+    await runCheck(
+      result({
+        lockInLeague: true,
+        spotsLost: 2,
+        weeks: [
+          week(1, {
+            pickups: [
+              { playerId: 'p9', name: 'Locked Streamer', points: 7, lock: { gameDate: '2026-12-02', lastGamePoints: 23 } },
+              { playerId: 'p8', name: 'Open Streamer', points: 9, lock: null },
+            ],
+          }),
+        ],
+        weeksCounted: 1,
+        throughWeek: 1,
+      }),
+    )
+    const locked = screen.getByText('+ Locked Streamer').closest('li')!
+    expect(within(locked).getByText('locked Wed 12/2 · last game 23.0')).toBeInTheDocument()
+    expect(within(locked).getByText('roster-spot pickup')).toBeInTheDocument()
+    const open = screen.getByText('+ Open Streamer').closest('li')!
+    expect(open.querySelector('.tl-lock')).toBeNull()
+    expect(within(open).getByText('roster-spot pickup')).toBeInTheDocument()
   })
 
   it('tags flags in words, not only colour, and prints a provable lock', async () => {

@@ -81,7 +81,7 @@ public final class TradeLab {
     public record Cell(String playerId, double points, Double heldPoints, List<Flag> flags,
                        Integer heldByRosterId, Integer gamesPlayed, LockInfo lock) {}
 
-    public record Pickup(String playerId, double points) {}
+    public record Pickup(String playerId, double points, LockInfo lock) {}
 
     /** One team's feed and official total for a week, for the mismatch note. {@code officialTotal} null when the feed is the answer. */
     public record TeamScore(int rosterId, double feedTotal, Double officialTotal, ScoreSource scoreSource) {}
@@ -174,7 +174,8 @@ public final class TradeLab {
                 for (String s : mine.starters()) {
                     if (proposal.contains(s)) continue;
                     if (WaiverPickupAttribution.arrivalAsPickup(in.adds(), week, in.myRosterId(), s, in.seasonOpensAt()).isEmpty()) continue;
-                    candidates.add(new Pickup(s, round2(mine.points().getOrDefault(s, 0.0))));
+                    candidates.add(new Pickup(s, round2(mine.points().getOrDefault(s, 0.0)),
+                            lockFor(in, week, in.myRosterId(), s)));
                 }
                 candidates.sort(Comparator.comparingDouble(Pickup::points).thenComparing(Pickup::playerId));
                 for (int i = 0; i < Math.min(weekSpots, candidates.size()); i++) {
@@ -337,9 +338,13 @@ public final class TradeLab {
             }
             if (in.byeWeeks().getOrDefault(player, Set.of()).contains(week)) flags.add(Flag.BYE);
         }
-        LockInfo lock = in.lockInLeague() && in.lockWeeks().contains(week)
-                ? in.locks().get(new LockKey(week, holder, player)) : null;
-        return new Cell(player, points, heldPoints, sorted(flags), heldBy, games, lock);
+        return new Cell(player, points, heldPoints, sorted(flags), heldBy, games, lockFor(in, week, holder, player));
+    }
+
+    /** The provable lock for this player on this roster that week, else null (also null when the league has no lock-ins). */
+    private static LockInfo lockFor(Inputs in, int week, Integer rosterId, String player) {
+        return in.lockInLeague() && in.lockWeeks().contains(week)
+                ? in.locks().get(new LockKey(week, rosterId, player)) : null;
     }
 
     /** The starter, else the only lister; with several listers and no starter: mine, then the partner, then the lowest id. */

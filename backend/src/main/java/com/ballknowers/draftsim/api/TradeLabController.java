@@ -166,6 +166,7 @@ public class TradeLabController {
             pm.put("playerId", p.playerId());
             pm.put("name", e.pickupNames().getOrDefault(p.playerId(), "Player " + p.playerId()));
             pm.put("points", p.points());
+            pm.put("lock", lock(p.lock()));
             pickups.add(pm);
         }
         m.put("pickups", pickups);
@@ -212,14 +213,16 @@ public class TradeLabController {
             m.put("heldBy", hb);
         }
         m.put("gamesPlayed", c.gamesPlayed());
-        if (c.lock() == null) {
-            m.put("lock", null);
-        } else {
-            Map<String, Object> lk = new LinkedHashMap<>();
-            lk.put("gameDate", c.lock().gameDate() == null ? null : c.lock().gameDate().toString());  // api.ts: string | null
-            lk.put("lastGamePoints", c.lock().lastGamePoints());
-            m.put("lock", lk);
-        }
+        m.put("lock", lock(c.lock()));
         return m;
+    }
+
+    /** null, or {gameDate: string|null, lastGamePoints}; shared by give/get cells and pickups. */
+    private static Map<String, Object> lock(TradeLab.LockInfo l) {
+        if (l == null) return null;
+        Map<String, Object> lk = new LinkedHashMap<>();
+        lk.put("gameDate", l.gameDate() == null ? null : l.gameDate().toString());  // api.ts: string | null
+        lk.put("lastGamePoints", l.lastGamePoints());
+        return lk;
     }
 }

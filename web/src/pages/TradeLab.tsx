@@ -377,7 +377,10 @@ function WeekRow({ w, r, nameOf }: { w: TradeLabWeek; r: TradeLabResult; nameOf:
             <li key={`p${p.playerId}`} className="tl-cell tl-pickup">
               <span className="tl-who">+ {p.name}</span>
               <span className="tl-pts mono">{num(p.points)}</span>
-              <span className="tl-tags"><span className="tl-flag">roster-spot pickup</span></span>
+              <span className="tl-tags">
+                {p.lock && <span className="tl-lock">{lockText(p.lock)}</span>}
+                <span className="tl-flag">roster-spot pickup</span>
+              </span>
             </li>
           ))}
           {w.missingPickups > 0 && (

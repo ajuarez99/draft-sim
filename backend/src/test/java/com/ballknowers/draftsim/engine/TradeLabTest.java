@@ -448,6 +448,41 @@ class TradeLabTest {
         assertTrue(r.caveats().contains(TradeLab.CAVEAT_LOCKS));
     }
 
+    @Test
+    void chargedPickupCarriesItsProvableLockOnlyWhenTheLeagueHasLockIns() {
+        List<Breakdown> bds = List.of(
+                b(3, ME, m("shai", 50.0, "streamA", 18.5, "streamB", 7.0, "core", 30.0), "shai", "streamA", "streamB", "core"),
+                b(3, THEM, m("embiid", 20.0, "mitch", 21.0), "embiid", "mitch"), third(3));
+        List<CompletedAdd> adds = List.of(
+                add(3, ME, "streamA", "WAIVER", "2026-11-02T00:00:00Z"),
+                add(3, ME, "streamB", "FREE_AGENT", "2026-11-02T01:00:00Z"));
+        Inputs i = with(inputs(List.of(3), bds, List.of("shai"), List.of("embiid", "mitch")), adds, OPENS);
+        // streamB (charged, lowest) is locked; streamA has no entry and would not be charged anyway.
+        LockInfo lockB = new LockInfo(LocalDate.of(2026, 12, 10), 23.0);
+        Map<LockKey, LockInfo> locks = Map.of(new LockKey(3, ME, "streamB"), lockB);
+        Inputs on = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
+                adds, OPENS, true, Set.of(3), null, locks, false, Map.of(), Set.of(), Map.of(), Map.of());
+        Pickup charged = TradeLab.evaluate(on).weeks().get(0).pickups().get(0);
+        assertEquals("streamB", charged.playerId());
+        assertEquals(7.0, charged.points(), "selection is still by points");
+        assertEquals(lockB, charged.lock());
+        assertEquals(LocalDate.of(2026, 12, 10), charged.lock().gameDate());
+        assertEquals(23.0, charged.lock().lastGamePoints());
+
+        // Same entry, but a charged pickup with no LockKey entry carries null.
+        Inputs unlockedB = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
+                adds, OPENS, true, Set.of(3), null, Map.of(new LockKey(3, ME, "streamA"), lockB),
+                false, Map.of(), Set.of(), Map.of(), Map.of());
+        assertNull(TradeLab.evaluate(unlockedB).weeks().get(0).pickups().get(0).lock());
+
+        // A league without lock-ins never shows one, whatever is in the map.
+        Inputs off = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
+                adds, OPENS, false, Set.of(3), null, locks, false, Map.of(), Set.of(), Map.of(), Map.of());
+        Pickup offPickup = TradeLab.evaluate(off).weeks().get(0).pickups().get(0);
+        assertEquals("streamB", offPickup.playerId());
+        assertNull(offPickup.lock());
+    }
+
     // ------------------------------------------------------------ F2
 
     @Test
