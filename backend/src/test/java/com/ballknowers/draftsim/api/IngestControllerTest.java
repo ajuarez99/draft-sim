@@ -264,4 +264,36 @@ class IngestControllerTest {
         when(bracketIngest.backfillChain("nope", false)).thenReturn(List.of());
         assertEquals(404, controller().brackets("nope", false).getStatusCode().value());
     }
+
+    // ---- POST /api/ingest/league-history/{id}?refetchWeek= (2026-12-15) ----
+
+    @Test
+    void leagueHistoryWithoutRefetchWeekUsesTheThreeArgIngest() {
+        when(leagueIngest.inferSport("L")).thenReturn(Sport.NBA);
+        var stub = new LeagueHistoryIngestService.Result(1, 2, 3, 4, 5);
+        when(leagueHistoryIngest.ingestChain(Sport.NBA, "L", java.util.Set.of())).thenReturn(stub);
+
+        assertSame(stub, controller().leagueHistory("L", null));
+    }
+
+    @Test
+    void leagueHistoryPassesRefetchWeekThrough() {
+        when(leagueIngest.inferSport("L")).thenReturn(Sport.NBA);
+        var stub = new LeagueHistoryIngestService.Result(1, 2, 3, 4, 5);
+        when(leagueHistoryIngest.ingestChain(Sport.NBA, "L", java.util.Set.of(), 7)).thenReturn(stub);
+
+        assertSame(stub, controller().leagueHistory("L", 7));
+    }
+
+    /** IllegalArgumentException from the service is what ErrorHandler turns into a 400. */
+    @Test
+    void anOutOfRangeRefetchWeekSurfacesAsTheBadRequestException() {
+        when(leagueIngest.inferSport("L")).thenReturn(Sport.NBA);
+        when(leagueHistoryIngest.ingestChain(Sport.NBA, "L", java.util.Set.of(), 99))
+                .thenThrow(new IllegalArgumentException("refetchWeek 99 is outside 1..4"));
+
+        assertThrows(IllegalArgumentException.class, () -> controller().leagueHistory("L", 99));
+        var resp = new ErrorHandler().badRequest(new IllegalArgumentException("refetchWeek 99 is outside 1..4"));
+        assertEquals(400, resp.getStatusCode().value());
+    }
 }

@@ -529,4 +529,70 @@ class LeagueHistoryIngestServiceTest {
 
         assertThrows(IllegalStateException.class, () -> service.ingestChain(Sport.NFL, "L34c", Set.of()));
     }
+
+    // ---- one-off forced refetch of ONE week of the head season (2026-12-15) ----
+
+    private void settledChain(String head, String older) {
+        Map<String, Object> h = leagueObject(head, 2026, Map.of("last_scored_leg", 4), Map.of());
+        Map<String, Object> o = leagueObject(older, 2025, Map.of("last_scored_leg", 4), Map.of());
+        when(sleeper.leagueChain(head)).thenReturn(List.of(h, o));
+        lenient().when(sleeper.leagueUsers(anyString())).thenReturn(List.of());
+        lenient().when(sleeper.rosters(anyString())).thenReturn(List.of());
+        lenient().when(weekPoints.storedWeeks(55L)).thenReturn(Set.of(1, 2, 3, 4));
+        lenient().when(fixtures.scheduledWeeks(55L, 2026)).thenReturn(Set.of(1, 2, 3, 4));
+        lenient().when(fixtures.scheduledWeeks(55L, 2025)).thenReturn(Set.of(1, 2, 3, 4));
+        lenient().when(weekPoints.weeksWithStarters(55L)).thenReturn(Set.of(1, 2, 3, 4));
+        lenient().when(weekFetches.finalWeeks(55L, LeagueWeekFetchRepository.POINTS)).thenReturn(Set.of(1, 2, 3, 4));
+        lenient().when(sleeper.matchups(anyString(), anyInt())).thenReturn(List.of());
+    }
+
+    @Test
+    void noRefetchWeekSkipsSettledFinalWeeksAsBefore() {
+        settledChain("H1", "O1");
+        // week 4 == last_scored_leg is never allowed to stop refetching, so only it is fetched
+        LeagueHistoryIngestService.Result r = service.ingestChain(Sport.NBA, "H1", Set.of(), null);
+
+        verify(sleeper, never()).matchups("H1", 3);
+        // older season: weeks 1-3 untouched (week 4 is its last scored leg, always refetched as before)
+        for (int w = 1; w <= 3; w++) verify(sleeper, never()).matchups("O1", w);
+        assertNull(r.refetched());
+    }
+
+    @Test
+    void refetchWeekForcesOnlyThatWeekOfTheHeadSeasonAndReportsBeforeAndAfter() {
+        settledChain("H2", "O2");
+        when(weekPoints.feedForWeek(55L, 3)).thenReturn(new java.util.TreeMap<>(Map.of(
+                1, new java.math.BigDecimal("230.50"), 2, new java.math.BigDecimal("100.00"))));
+        Map<String, Object> m1 = new HashMap<>();
+        m1.put("roster_id", 1); m1.put("points", 245.5); m1.put("matchup_id", 1);
+        Map<String, Object> m2 = new HashMap<>();
+        m2.put("roster_id", 2); m2.put("points", 100.0); m2.put("matchup_id", 1);
+        Map<String, Object> m3 = new HashMap<>();
+        m3.put("roster_id", 3); m3.put("points", 50.0); m3.put("matchup_id", 2);
+        when(sleeper.matchups("H2", 3)).thenReturn(List.of(m1, m2, m3));
+
+        LeagueHistoryIngestService.Result r = service.ingestChain(Sport.NBA, "H2", Set.of(), 3);
+
+        verify(sleeper, times(1)).matchups("H2", 3);
+        verify(sleeper, never()).matchups("H2", 1);
+        verify(sleeper, never()).matchups("H2", 2);
+        // older season: weeks 1-3 untouched (week 4 is its last scored leg, always refetched as before)
+        for (int w = 1; w <= 3; w++) verify(sleeper, never()).matchups("O2", w);
+        assertEquals(3, r.refetched().week());
+        assertEquals(List.of(
+                new LeagueHistoryIngestService.RosterDelta(1, 230.5, 245.5),
+                new LeagueHistoryIngestService.RosterDelta(2, 100.0, 100.0),
+                new LeagueHistoryIngestService.RosterDelta(3, null, 50.0)), r.refetched().rosters());
+    }
+
+    @Test
+    void refetchWeekOutsideOneToLastScoredLegIsRejectedBeforeAnyFetch() {
+        settledChain("H3", "O3");
+
+        assertThrows(IllegalArgumentException.class, () -> service.ingestChain(Sport.NBA, "H3", Set.of(), 0));
+        assertThrows(IllegalArgumentException.class, () -> service.ingestChain(Sport.NBA, "H3", Set.of(), 5));
+
+        verify(sleeper, never()).matchups(anyString(), anyInt());
+        verifyNoInteractions(leagues, weekPoints);
+    }
 }

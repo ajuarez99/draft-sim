@@ -158,10 +158,14 @@ public class IngestController {
     }
 
     @PostMapping("/league-history/{sleeperLeagueId}")
-    public LeagueHistoryIngestService.Result leagueHistory(@PathVariable String sleeperLeagueId) {
+    public LeagueHistoryIngestService.Result leagueHistory(@PathVariable String sleeperLeagueId,
+                                                           @RequestParam(required = false) Integer refetchWeek) {
         Sport sport = leagueIngest.inferSport(sleeperLeagueId);
         // A manual re-ingest skips nothing: it is how a suspect season gets rebuilt.
-        return leagueHistoryIngest.ingestChain(sport, sleeperLeagueId, java.util.Set.of());
+        // refetchWeek (2026-12-15): one-off repair of ONE week of this league's own season, ignoring the
+        // skip gate; an out-of-range week is a 400 before anything is fetched. Reports before/after per roster.
+        if (refetchWeek == null) return leagueHistoryIngest.ingestChain(sport, sleeperLeagueId, java.util.Set.of());
+        return leagueHistoryIngest.ingestChain(sport, sleeperLeagueId, java.util.Set.of(), refetchWeek);
     }
 
     /**

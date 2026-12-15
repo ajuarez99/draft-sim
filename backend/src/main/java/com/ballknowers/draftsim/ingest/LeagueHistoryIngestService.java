@@ -82,8 +82,27 @@ public class LeagueHistoryIngestService {
         this.fptsSnapshots = fptsSnapshots;
     }
 
+    /**
+     * @param refetched what a forced one-week refetch changed ({@code refetchWeek} given), else null
+     */
     public record Result(int seasons, int rostersUpserted, int weeksIngested, int fixturesIngested,
-                         int transactionsIngested) {}
+                         int transactionsIngested, Refetched refetched) {
+        public Result(int seasons, int rostersUpserted, int weeksIngested, int fixturesIngested,
+                      int transactionsIngested) {
+            this(seasons, rostersUpserted, weeksIngested, fixturesIngested, transactionsIngested, null);
+        }
+    }
+
+    /** The forced week and, per roster, starters_points as stored just before and just after the refetch. */
+    public record Refetched(int week, List<RosterDelta> rosters) {}
+
+    /** {@code before} is null when the roster had no stored row for the week. */
+    public record RosterDelta(int rosterId, Double before, double after) {}
+
+    /** Every caller except the one-off admin refetch: no forced week. */
+    public Result ingestChain(Sport sport, String currentLeagueId, Set<String> skip) {
+        return ingestChain(sport, currentLeagueId, skip, null);
+    }
 
     /**
      * @param skip Sleeper league ids of chain seasons already {@code loaded_complete}
@@ -93,12 +112,21 @@ public class LeagueHistoryIngestService {
      *             points, fixtures or transactions. A rule, not a value, so it has
      *             no default: every caller states it. Manual and full re-ingests
      *             pass {@code Set.of()}
+     * @param refetchWeek one-off admin repair (2026-12-15): this ONE week of the head season (the league whose
+     *             Sleeper id equals {@code currentLeagueId}) ignores the skip gate and is refetched. Null = none.
+     *             Older chain seasons are never forced -- Sleeper's /matchups for a finished NBA season is
+     *             degraded (specs/034 research R10). Must be within 1..last_scored_leg of the head season,
+     *             else {@link IllegalArgumentException} (HTTP 400) before anything is written
      */
-    public Result ingestChain(Sport sport, String currentLeagueId, Set<String> skip) {
+    public Result ingestChain(Sport sport, String currentLeagueId, Set<String> skip, Integer refetchWeek) {
         Objects.requireNonNull(skip, "skip must be stated explicitly; pass Set.of() to skip nothing");
         int seasons = 0, rosterCount = 0, weekCount = 0, fixtureCount = 0, txCount = 0;
+        Refetched refetched = null;
 
-        for (Map<String, Object> league : sleeper.leagueChain(currentLeagueId)) {
+        List<Map<String, Object>> chain = sleeper.leagueChain(currentLeagueId);
+        if (refetchWeek != null) requireRefetchableWeek(chain, currentLeagueId, refetchWeek);
+
+        for (Map<String, Object> league : chain) {
             seasons++;
             long leagueId = LeagueMapper.upsert(leagues, sport, league);
             String sleeperLeagueId = String.valueOf(league.get("league_id"));
@@ -114,7 +142,10 @@ public class LeagueHistoryIngestService {
 
             Map<String, Long> managerByUserId = upsertManagers(leagueId, sleeperLeagueId);
             rosterCount += ingestStandings(leagueId, sleeperLeagueId, league, managerByUserId);
-            weekCount += ingestWeeklyPoints(leagueId, season, sleeperLeagueId, league);
+            Integer forceWeek = sleeperLeagueId.equals(currentLeagueId) ? refetchWeek : null;
+            WeeklyOutcome weekly = ingestWeeklyPoints(leagueId, season, sleeperLeagueId, league, forceWeek);
+            weekCount += weekly.rosterWeeks();
+            if (weekly.refetched() != null) refetched = weekly.refetched();
             fixtureCount += ingestRemainingFixtures(leagueId, season, sleeperLeagueId, league);
 
             // Spec 034 F2: the bracket is read AFTER the weekly points, so a playoff game scored in this
@@ -147,7 +178,21 @@ public class LeagueHistoryIngestService {
         }
         log.info("league history: {} seasons, {} roster-seasons, {} roster-weeks, {} future fixtures, {} transactions ingested",
                 seasons, rosterCount, weekCount, fixtureCount, txCount);
-        return new Result(seasons, rosterCount, weekCount, fixtureCount, txCount);
+        return new Result(seasons, rosterCount, weekCount, fixtureCount, txCount, refetched);
+    }
+
+    private record WeeklyOutcome(int rosterWeeks, Refetched refetched) {}
+
+    private void requireRefetchableWeek(List<Map<String, Object>> chain, String headId, int week) {
+        Map<String, Object> head = chain.stream()
+                .filter(l -> headId.equals(String.valueOf(l.get("league_id")))).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "refetchWeek: league " + headId + " is not in the Sleeper chain"));
+        int last = LeagueMapper.asInt(asMap(head.get("settings")).get("last_scored_leg"), 0);
+        if (week < 1 || week > last) {
+            throw new IllegalArgumentException("refetchWeek " + week + " is outside 1.." + last
+                    + " (the current season's last scored week); nothing was fetched");
+        }
     }
 
     /**
@@ -291,11 +336,12 @@ public class LeagueHistoryIngestService {
      * re-fetched every week of every season on every ingest, which is the cost
      * finding 5 added the gate to avoid.
      */
-    private int ingestWeeklyPoints(long leagueId, int season, String sleeperLeagueId, Map<String, Object> league) {
+    private WeeklyOutcome ingestWeeklyPoints(long leagueId, int season, String sleeperLeagueId,
+                                             Map<String, Object> league, Integer forceWeek) {
         Map<String, Object> settings = asMap(league.get("settings"));
         int lastScoredLeg = LeagueMapper.asInt(settings.get("last_scored_leg"), 0);
         int leg = LeagueMapper.asInt(settings.get("leg"), 0);
-        if (lastScoredLeg < 1) return 0;
+        if (lastScoredLeg < 1) return new WeeklyOutcome(0, null);
 
         // A week is skipped only if it is FINAL (fetched after the league moved on,
         // see WeekFinality -- specs/009 FR-016, research R14) AND settled
@@ -316,11 +362,17 @@ public class LeagueHistoryIngestService {
         // into never being fetched again.
         Set<Integer> paired = fixtures.scheduledWeeks(leagueId, season);
         int count = 0;
+        Refetched refetched = null;
         for (int week = 1; week <= lastScoredLeg; week++) {
+            boolean forced = forceWeek != null && forceWeek == week;
             boolean settled = stored.contains(week) && paired.contains(week) && withStarters.contains(week);
-            if (settled && WeekFinality.mayStopRefetching(finalWeeks.contains(week), week, lastScoredLeg)) continue;
+            if (!forced && settled
+                    && WeekFinality.mayStopRefetching(finalWeeks.contains(week), week, lastScoredLeg)) continue;
             List<Map<String, Object>> matchups = sleeper.matchups(sleeperLeagueId, week);
             if (matchups == null) continue;
+            // The forced week reports what was stored just before this upsert, read before any row changes.
+            Map<Integer, java.math.BigDecimal> before = forced ? weekPoints.feedForWeek(leagueId, week) : null;
+            List<RosterDelta> deltas = forced ? new java.util.ArrayList<>() : null;
             for (Map<String, Object> m : matchups) {
                 int rosterId = LeagueMapper.asInt(m.get("roster_id"), -1);
                 if (rosterId < 0) continue;
@@ -346,11 +398,22 @@ public class LeagueHistoryIngestService {
                 fixtures.upsert(new LeagueMatchupRepository.Row(
                         leagueId, season, week, rosterId, asIntOrNull(m.get("matchup_id"))));
                 count++;
+                if (forced) {
+                    java.math.BigDecimal b = before.get(rosterId);
+                    deltas.add(new RosterDelta(rosterId, b == null ? null : b.doubleValue(), startersPoints));
+                }
+            }
+            if (forced) {
+                refetched = new Refetched(week, deltas);
+                long changed = deltas.stream()
+                        .filter(d -> d.before() == null || Math.abs(d.before() - d.after()) > 0.005).count();
+                log.info("forced refetch: league {} week {}: {} of {} rosters changed",
+                        sleeperLeagueId, week, changed, deltas.size());
             }
             weekFetches.record(leagueId, LeagueWeekFetchRepository.POINTS, week, java.time.Instant.now(),
                     WeekFinality.isFinal(week, lastScoredLeg, leg));
         }
-        return count;
+        return new WeeklyOutcome(count, refetched);
     }
 
     /**
