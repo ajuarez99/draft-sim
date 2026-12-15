@@ -11,7 +11,8 @@ export const TITLES: Record<SuperlativeKind, { title: string; subtitle?: string;
   LUCKIEST: { title: 'Luckiest' },
   UNLUCKIEST: { title: 'Unluckiest' },
   MOST_BENCH_POINTS: { title: 'Most bench points' },
-  WAIVER_WIRE_WARRIOR: { title: 'Waiver Wire Warrior' },
+  // Amended 2026-12-14: the "6" is WaiverPickupAttribution.PICKUP_WINDOW_WEEKS; change both together.
+  WAIVER_WIRE_WARRIOR: { title: 'Waiver Wire Warrior', note: "Points a pickup scores in your lineup during his first 6 weeks on your team, counting the week you added him. Adds made before opening day don't count." },
   // US7 (added 2026-09-28): player-headed, not team-headed -- see the
   // isPlayerHeadedKind branch in SuperlativeCard.
   JABARI_SMITH_JR: { title: 'The Jabari Smith Jr. Award' },

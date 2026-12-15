@@ -4,7 +4,11 @@ import com.ballknowers.draftsim.engine.SeasonSuperlativesService.DetailRow;
 import com.ballknowers.draftsim.engine.SeasonSuperlativesService.PickupDetail;
 import com.ballknowers.draftsim.engine.WaiverPickupAttribution.PlayerContribution;
 import com.ballknowers.draftsim.engine.WaiverPickupAttribution.RosterTotal;
+import com.ballknowers.draftsim.ingest.SportSchedule;
 import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.time.LocalDate;
 
 import java.util.List;
 import java.util.Map;
@@ -58,4 +62,25 @@ class SeasonSuperlativesWaiverTest {
             assertEquals(9, ((PickupDetail) d).rosterId());
         }
     }
+
+    // amended 2026-12-14: opening day for the preseason-add cutoff
+
+    @Test
+    void seasonOpensAt_isMidnightEasternOfTheEarliestDatedGame() {
+        List<SportSchedule.Game> games = List.of(
+                new SportSchedule.Game("g2", 1, LocalDate.of(2026, 10, 21), "complete", "BOS", "NYK"),
+                new SportSchedule.Game("g0", 1, null, null, null, null),
+                new SportSchedule.Game("g1", 1, LocalDate.of(2026, 10, 20), "complete", "OKC", "HOU"));
+
+        // 2026-10-20 is still daylight time in New York (UTC-4).
+        assertEquals(Instant.parse("2026-10-20T04:00:00Z"), SeasonSuperlativesService.seasonOpensAt(games));
+    }
+
+    @Test
+    void seasonOpensAt_isNullWhenNoGameHasADate() {
+        assertNull(SeasonSuperlativesService.seasonOpensAt(List.of()));
+        assertNull(SeasonSuperlativesService.seasonOpensAt(
+                List.of(new SportSchedule.Game("g0", 1, null, null, null, null))));
+    }
 }
+
