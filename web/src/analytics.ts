@@ -81,6 +81,7 @@ const LEAGUE_ROUTES: RouteEntry[] = [
   { path: '/leagues/:sleeperLeagueId/forecast', url: '/leagues/:league/forecast', title: 'Season forecast' },
   { path: '/leagues/:sleeperLeagueId/weekly-report', url: '/leagues/:league/weekly-report', title: 'Weekly report' },
   { path: '/leagues/:sleeperLeagueId/superlatives', url: '/leagues/:league/superlatives', title: 'Season superlatives' },
+  { path: '/leagues/:sleeperLeagueId/trade-lab', url: '/leagues/:league/trade-lab', title: 'Trade lab' },
   { path: '/leagues/:sleeperLeagueId/weekly-pot', url: '/leagues/:league/weekly-pot', title: 'Weekly pot' },
   { path: '/admin/digest', url: '/admin/digest', title: 'Admin digest' },
   { path: '/admin/usage', url: '/admin/usage', title: 'Admin usage' },

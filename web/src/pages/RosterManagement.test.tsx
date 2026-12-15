@@ -378,8 +378,8 @@ describe('Roster management', () => {
       render(<RosterManagement />)
 
       expect(await screen.findByText('Tyler Loop')).toBeInTheDocument()
-      // Only the in-page "Trades" jump link; no player links on football.
-      expect(screen.getAllByRole('link').map((a) => a.textContent)).toEqual(['Trades'])
+      // The in-page "Trades" jump link and the trade-lab link; no player links on football.
+      expect(screen.getAllByRole('link').map((a) => a.textContent)).toEqual(['Trades', 'Try a trade'])
     })
   })
 
@@ -730,6 +730,33 @@ describe('League trades (spec 033)', () => {
     expect(name).toBe('trades-nba-2025.csv')
     expect(revoke).toHaveBeenCalledWith('blob:x')
     vi.restoreAllMocks()
+  })
+
+  // Spec 081: the trade lab is reached from the league's trades, with or without trades made.
+  it('links the League trades section to the trade lab', async () => {
+    getRosterManagement.mockResolvedValue(data())
+    getLeagueTransactions.mockResolvedValue(transactions({ trades: [] }))
+    render(<RosterManagement />)
+    await screen.findByText('No trades have been made.')
+    const link = screen.getByRole('link', { name: 'Try a trade' })
+    expect(link.getAttribute('href')).toMatch(/^\/leagues\/[^/]+\/trade-lab$/)
+  })
+
+  it('links Try a trade to the newest season of the lineage, even on an older season', async () => {
+    invalidateRailLeagues()
+    getDrafts.mockResolvedValue([
+      { sleeperLeagueId: 'L1', sleeperDraftId: 'd1', season: 2026, previousLeagueId: 'L0', leagueName: 'BK', sport: 'nba' },
+      { sleeperLeagueId: 'L0', sleeperDraftId: 'd0', season: 2025, previousLeagueId: null, leagueName: 'BK', sport: 'nba' },
+    ])
+    getRosterManagement.mockResolvedValue(data({ sport: 'nba' }))
+    // The page shows the 2025 transactions (its leagueIdForSeason is L0); the lab only exists for 2026 (L1).
+    getLeagueTransactions.mockResolvedValue(transactions({ sport: 'nba', season: 2025, trades: [] }))
+    render(<RosterManagement />)
+    await screen.findByText('No trades have been made.')
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Try a trade' })).toHaveAttribute('href', '/leagues/L1/trade-lab'),
+    )
+    invalidateRailLeagues()
   })
 
   it('has no Download CSV button when there are no trades', async () => {

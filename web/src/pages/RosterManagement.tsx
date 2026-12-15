@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import PlayerLink from '../components/PlayerLink'
 import PageHeader from '../components/PageHeader'
 import HowThisWorks from '../components/HowThisWorks'
@@ -25,7 +25,7 @@ import PersonName from '../components/PersonName'
 import { hueForIndex } from '../hue'
 import SeasonFallbackNote from '../components/SeasonFallbackNote'
 import { useLeagueDataVersion } from '../leagueDataVersion'
-import { useSeasonLeagueIds } from '../railLeague'
+import { useCurrentLeagueId, useSeasonLeagueIds } from '../railLeague'
 import { easternDate } from '../lib/easternDate'
 import { tradeCsv } from '../lib/tradeCsv'
 
@@ -52,6 +52,7 @@ export default function RosterManagement() {
   // Bumped by the rail when this league's background refresh finishes (specs/009-auto-data-refresh).
   const dataVersion = useLeagueDataVersion(sleeperLeagueId)
   const leagueIdForSeason = useSeasonLeagueIds(sleeperLeagueId)
+  const currentLeagueId = useCurrentLeagueId(sleeperLeagueId)
 
   useEffect(() => {
     if (!sleeperLeagueId) return
@@ -189,7 +190,7 @@ export default function RosterManagement() {
         </section>
       )}
 
-      {tx && tx.available && <Transactions tx={tx} leagueId={leagueIdForSeason(tx.season)} />}
+      {tx && tx.available && <Transactions tx={tx} leagueId={leagueIdForSeason(tx.season)} currentLeagueId={currentLeagueId} />}
     </div>
   )
 }
@@ -199,7 +200,7 @@ export default function RosterManagement() {
  * and how it worked out. Sections of this page rather than a route of their
  * own, matching where ffwrapped puts them.
  */
-function Transactions({ tx, leagueId }: { tx: LeagueTransactions; leagueId: string }) {
+function Transactions({ tx, leagueId, currentLeagueId }: { tx: LeagueTransactions; leagueId: string; currentLeagueId: string }) {
   const types = ['WAIVER', 'FREE_AGENT', 'TRADE', 'COMMISSIONER']
   const widest = Math.max(1, ...tx.byManager.map((m) => m.total))
   return (
@@ -238,6 +239,10 @@ function Transactions({ tx, leagueId }: { tx: LeagueTransactions; leagueId: stri
 
       <section className="section" id="trades">
         <h3 className="section-title">League trades</h3>
+        <p className="small tx-trylab">
+          <Link to={`/leagues/${currentLeagueId}/trade-lab`}>Try a trade</Link>
+          <span className="muted"> to see what it would have scored for you so far.</span>
+        </p>
         {tx.trades.length === 0 ? (
           <p className="muted small">No trades have been made.</p>
         ) : (

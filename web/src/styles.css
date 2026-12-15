@@ -8026,3 +8026,74 @@ td.rv-po { border-left: 1px dashed var(--line); }
 @media (prefers-reduced-motion: reduce) {
   .kx-tl-mark.is-analyzing .kx-tl-dot { animation: none; stroke-dasharray: 3 2; }
 }
+
+/* Spec 081: trade lab (.trade-lab / .tl-). One table of weeks; on a phone each week becomes a card (no second DOM).
+   Net is the one tinted mark per row (up / down), the exact figure sits inside it, so nothing is encoded twice. Every
+   flag is words; the tint on a flag is never the only signal. Existing tokens only. */
+.trade-lab.tl-page, .tl-page { min-width: 0; }
+.tl-error { color: var(--down); }
+.tl-off { margin-bottom: 20px; }
+.tl-picker { display: flex; flex-direction: column; gap: 14px; margin-bottom: 20px; min-width: 0; }
+.tl-sides { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tl-swap { color: var(--muted); font-size: 12px; }
+.tl-team { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 12px 6px 8px; border-radius: 999px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+.tl-team-me { box-shadow: inset 0 0 0 1px var(--you); }
+.tl-team-name { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tl-team-empty { padding: 6px 12px; }
+.tl-partner { display: flex; flex-direction: column; gap: 4px; max-width: 360px; }
+.tl-partner select { padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
+.tl-chips { border: 0; margin: 0; padding: 0; min-width: 0; }
+.tl-chips legend { padding: 0; margin-bottom: 8px; }
+.tl-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tl-chip-pos { color: var(--muted); font-size: 11px; }
+.chip.on .tl-chip-pos { color: var(--bg); }
+.tl-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.tl-go { padding: 8px 20px; border: 0; border-radius: 999px; background: var(--brand); color: var(--bg); font: inherit; font-weight: 700; cursor: pointer; }
+.tl-go:hover:not(:disabled) { filter: brightness(1.08); }
+.tl-go:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.tl-go:disabled { opacity: 0.5; cursor: default; }
+.tl-report { min-width: 0; }
+.tl-bottom { margin-bottom: 12px; border-left: 3px solid var(--line); }
+.tl-bottom.tl-up { border-left-color: var(--up); }
+.tl-bottom.tl-down { border-left-color: var(--down); }
+.tl-bottom-line { margin: 0; font-size: 30px; line-height: 1.1; }
+.tl-bottom.tl-up .tl-bottom-line { color: var(--up); }
+.tl-bottom.tl-down .tl-bottom-line { color: var(--down); }
+.tl-bottom-sub { margin: 4px 0 0; }
+.tl-bottom p.small { margin: 6px 0 0; }
+.tl-caveats { margin: 0 0 14px; padding-left: 18px; max-width: 78ch; }
+.tl-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; }
+.tl-table { border-collapse: separate; border-spacing: 0; width: 100%; font-variant-numeric: tabular-nums; }
+.tl-table thead th { font-size: 11px; font-weight: 600; color: var(--muted); padding: 8px 10px; text-align: left; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tl-table th.tl-num, .tl-table td.tl-num { text-align: right; white-space: nowrap; }
+.tl-table tbody td, .tl-table tbody th { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; font-weight: 400; }
+.tl-table tbody th.tl-wk { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.tl-table tbody tr.tl-week:hover { background: var(--raised); }
+.tl-table tbody tr:last-child td, .tl-table tbody tr:last-child th { border-bottom: 0; }
+.tl-week-missing td { font-style: italic; }
+.tl-mismatch-row td { padding-top: 0; color: var(--muted); }
+.tl-cells { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tl-cell { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline; }
+.tl-who { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.tl-pts { text-align: right; }
+.tl-tags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
+.tl-flag, .tl-lock { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--raised); color: var(--muted); }
+.tl-lock { color: var(--text); }
+.tl-sub { margin: 6px 0 0; }
+.tl-net { display: inline-block; padding: 2px 9px; border-radius: 999px; font-weight: 700; background: color-mix(in oklab, var(--panel) 85%, var(--muted) 15%); }
+.tl-net.tl-up { color: var(--up); background: color-mix(in oklab, var(--panel) 80%, var(--up) 20%); }
+.tl-net.tl-down { color: var(--down); background: color-mix(in oklab, var(--panel) 80%, var(--down) 20%); }
+@media (max-width: 480px) {
+  .tl-wrap { border: 0; overflow: visible; }
+  .tl-table, .tl-table tbody { display: block; }
+  .tl-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tl-table tbody tr { display: block; margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+  .tl-table tbody tr.tl-mismatch-row { margin: -6px 0 10px; padding: 6px 12px; }
+  .tl-table tbody td, .tl-table tbody th { display: block; padding: 4px 0; border-bottom: 0; text-align: left; }
+  .tl-table th.tl-num, .tl-table td.tl-num { text-align: left; }
+  .tl-table tbody td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 2px; }
+  .tl-table tbody th.tl-wk { font-size: 15px; color: var(--text); }
+  .tl-table tbody td.tl-num { display: inline-block; margin-right: 18px; }
+  .tl-team-name { max-width: 16ch; }
+}
+.tx-trylab { margin: 0 0 10px; }

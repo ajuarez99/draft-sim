@@ -332,9 +332,19 @@ final class NewSeasonAwards {
 
     // ------------------------------------------------------------------ FLEECED
 
+    /** Fewest counted trades a team needs before Fleeced ranks it (hand-set: one lopsided trade isn't a pattern). */
+    static final int MIN_TRADES = 2;
+
     static Superlative fleeced(TradeVerdictService.Evaluation ev, TradeBalance.Result res,
                                Map<String, Player> players, Map<String, String> externalNames, boolean early,
                                int weeksScored, Set<Integer> correctedWeeks, Teams t) {
+        return fleeced(ev, res, players, externalNames, early, weeksScored, correctedWeeks, t, MIN_TRADES);
+    }
+
+    /** {@code minTrades} is a parameter only so tests can isolate other rules; production always passes MIN_TRADES. */
+    static Superlative fleeced(TradeVerdictService.Evaluation ev, TradeBalance.Result res,
+                               Map<String, Player> players, Map<String, String> externalNames, boolean early,
+                               int weeksScored, Set<Integer> correctedWeeks, Teams t, int minTrades) {
         List<SuperlativeStandings.Entry> entries = new ArrayList<>();
         for (int id : t.rosterIds()) {
             Holder team = t.holder(id);
@@ -351,6 +361,13 @@ final class NewSeasonAwards {
             }
             String note = b.tradesCounted() + (b.tradesCounted() == 1 ? " trade" : " trades")
                     + (nc > 0 ? " · " + nc + " not counted" : "");
+            if (b.tradesCounted() < minTrades) {
+                // Unranked, but the figure stays readable in the note: the floor hides the rank, not the number.
+                entries.add(new SuperlativeStandings.Entry(team, null,
+                        signed(b.value()) + " net points on " + note,
+                        "needs " + minTrades + " counted trades (a hand-set floor)"));
+                continue;
+            }
             entries.add(new SuperlativeStandings.Entry(team, b.value(), note, null));
         }
         List<Standing> standings = SuperlativeStandings.rank(entries, true);
@@ -408,11 +425,30 @@ final class NewSeasonAwards {
             return build(Kind.FLEECED, early, null, "POINTS", List.of(), "no trades this season", detail, coverage,
                     standings, contributions);
         }
+        if (ranked.isEmpty() && res.byRoster().values().stream().anyMatch(b -> b.tradesCounted() > 0)) {
+            return build(Kind.FLEECED, early, null, "POINTS", List.of(),
+                    "no team has " + minTrades + " counted trades yet (a hand-set floor)",
+                    detail, coverage, standings, contributions);
+        }
+        boolean behindUnderFloor = res.byRoster().entrySet().stream()
+                .anyMatch(e -> t.rosterIds().contains(e.getKey()) && e.getValue().tradesCounted() > 0
+                        && e.getValue().tradesCounted() < minTrades && e.getValue().value() < 0);
+        if (holders.isEmpty() && behindUnderFloor) {
+            return build(Kind.FLEECED, early, null, "POINTS", List.of(),
+                    "no team with " + minTrades + " counted trades is behind (a hand-set floor)",
+                    detail, coverage, standings, contributions);
+        }
         if (holders.isEmpty()) {
             return build(Kind.FLEECED, early, null, "POINTS", List.of(), "no team is behind on its trades",
                     detail, coverage, standings, contributions);
         }
         return build(Kind.FLEECED, early, ranked.get(0).value(), "POINTS", holders, null, detail, coverage,
                 standings, contributions);
+    }
+
+    /** "+12.30" / "−84.20" (U+2212), matching the web's net-points figure. */
+    private static String signed(double v) {
+        String abs = String.format(java.util.Locale.ROOT, "%.2f", Math.abs(v));
+        return (v > 0 ? "+" : v < 0 ? "\u2212" : "") + abs;
     }
 }

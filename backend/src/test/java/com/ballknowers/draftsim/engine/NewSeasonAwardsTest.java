@@ -342,7 +342,7 @@ class NewSeasonAwardsTest {
         TradeVerdictService.Evaluation ev = new TradeVerdictService.Evaluation(List.of(e), true);
         TradeBalance.Result res = TradeBalance.compute(ev.trades(), 17);
         Map<String, Player> players = Map.of("A", player("A", "Alpha"), "B", player("B", "Bravo"));
-        Superlative s = NewSeasonAwards.fleeced(ev, res, players, Map.of(), false, 4, Set.of(), teams(1, 2, 3));
+        Superlative s = NewSeasonAwards.fleeced(ev, res, players, Map.of(), false, 4, Set.of(), teams(1, 2, 3), 1);
 
         assertEquals(List.of(2), holderIds(s));
         assertEquals(rank1(s), holderIds(s));
@@ -371,13 +371,13 @@ class NewSeasonAwardsTest {
                 new Side(1, List.of(pa("A", 10.0)), 10, 0, 3), new Side(2, List.of(pa("B", 10.0)), 10, 0, 3));
         TradeVerdictService.Evaluation ev = new TradeVerdictService.Evaluation(List.of(even), true);
         Superlative s = NewSeasonAwards.fleeced(ev, TradeBalance.compute(ev.trades(), 17), Map.of(), Map.of(),
-                false, 4, Set.of(), teams(1, 2));
+                false, 4, Set.of(), teams(1, 2), 1);
         assertEquals("no team is behind on its trades", s.emptyReason());
         assertTrue(s.holders().isEmpty());
 
         TradeVerdictService.Evaluation none = new TradeVerdictService.Evaluation(List.of(), true);
         Superlative n = NewSeasonAwards.fleeced(none, TradeBalance.compute(none.trades(), 17), Map.of(), Map.of(),
-                false, 4, Set.of(), teams(1, 2));
+                false, 4, Set.of(), teams(1, 2), 1);
         assertEquals("no trades this season", n.emptyReason());
     }
 
@@ -391,7 +391,7 @@ class NewSeasonAwardsTest {
                 new Side(1, List.of(pa("E", 5.0)), 5, 0, 1), new Side(2, List.of(pa("F", 1.0)), 1, 0, 1));
         TradeVerdictService.Evaluation ev = new TradeVerdictService.Evaluation(List.of(ok, late, unloaded), false);
         Superlative s = NewSeasonAwards.fleeced(ev, TradeBalance.compute(ev.trades(), 17), Map.of(), Map.of(),
-                false, 4, Set.of(), teams(1, 2));
+                false, 4, Set.of(), teams(1, 2), 1);
         assertEquals("1 trade · 2 not counted", s.standings().getFirst().note());
         TradeBalanceDetail d = (TradeBalanceDetail) s.detail().getFirst();
         assertEquals(2, d.notCounted().size());
@@ -412,17 +412,58 @@ class NewSeasonAwardsTest {
         TradeBalance.Result res = TradeBalance.compute(ev.trades(), 17);
         assertEquals(Set.of(2, 3, 4), res.countedWeeks());
 
-        Superlative plain = NewSeasonAwards.fleeced(ev, res, Map.of(), Map.of(), false, 4, Set.of(), teams(1, 2));
+        Superlative plain = NewSeasonAwards.fleeced(ev, res, Map.of(), Map.of(), false, 4, Set.of(), teams(1, 2), 1);
         assertNull(plain.coverage(), "no corrected week, no note");
 
         // The service intersects the counted weeks with the weeks whose source is not FEED.
         Superlative corrected = NewSeasonAwards.fleeced(ev, res, Map.of(), Map.of(), false, 4, Set.of(2, 3),
-                teams(1, 2));
+                teams(1, 2), 1);
         assertEquals(1, corrected.coverage().reasons().size());
         assertTrue(corrected.coverage().reasons().getFirst().startsWith("per-player points for wks 2–3 come from the feed"),
                 corrected.coverage().reasons().getFirst());
         // The figure itself is untouched: the note is provenance, not an adjustment.
         assertEquals(plain.value(), corrected.value());
+    }
+
+    /** The hand-set floor: a team with one counted trade is listed with its figure but not ranked or named. */
+    @Test
+    void fleecedNeedsTwoCountedTradesBeforeRankingATeam() {
+        assertEquals(2, NewSeasonAwards.MIN_TRADES);
+        // Roster 2 loses 45 on its only trade; roster 3 loses 10 + 5 over two trades with roster 1.
+        Evaluated big = trade("t1", 2, true, State.WINNER,
+                new Side(1, List.of(pa("A", 60.0)), 60, 0, 3), new Side(2, List.of(pa("B", 15.0)), 15, 0, 3));
+        Evaluated small1 = trade("t2", 3, true, State.WINNER,
+                new Side(1, List.of(pa("C", 20.0)), 20, 0, 3), new Side(3, List.of(pa("D", 10.0)), 10, 0, 3));
+        Evaluated small2 = trade("t3", 4, true, State.WINNER,
+                new Side(1, List.of(pa("E", 8.0)), 8, 0, 3), new Side(3, List.of(pa("F", 3.0)), 3, 0, 3));
+        TradeVerdictService.Evaluation ev = new TradeVerdictService.Evaluation(List.of(big, small1, small2), true);
+        Superlative s = NewSeasonAwards.fleeced(ev, TradeBalance.compute(ev.trades(), 17), Map.of(), Map.of(),
+                false, 4, Set.of(), teams(1, 2, 3));
+
+        assertEquals(List.of(3), holderIds(s), "the bigger one-trade loss is under the floor, so it isn't named");
+        assertEquals(rank1(s), holderIds(s));
+        assertEquals(-15.0, s.value(), 1e-9);
+        Standing two = s.standings().stream().filter(x -> x.team().rosterId() == 2).findFirst().orElseThrow();
+        assertFalse(two.hasValue());
+        assertEquals("needs 2 counted trades (a hand-set floor)", two.missingReason());
+        assertEquals("\u221245.00 net points on 1 trade", two.note());
+
+        // Nobody at the floor: no holder, and the empty reason names the floor.
+        TradeVerdictService.Evaluation one = new TradeVerdictService.Evaluation(List.of(big), true);
+        Superlative e = NewSeasonAwards.fleeced(one, TradeBalance.compute(one.trades(), 17), Map.of(), Map.of(),
+                false, 4, Set.of(), teams(1, 2));
+        assertTrue(e.holders().isEmpty());
+        assertEquals("no team has 2 counted trades yet (a hand-set floor)", e.emptyReason());
+
+        // The only team at the floor is ahead while a one-trade team is behind: say the floor, not "nobody is behind".
+        Evaluated gain1 = trade("t4", 5, true, State.WINNER,
+                new Side(1, List.of(pa("H", 5.0)), 5, 0, 3), new Side(3, List.of(pa("G", 30.0)), 30, 0, 3));
+        TradeVerdictService.Evaluation mixed = new TradeVerdictService.Evaluation(List.of(big, small1, gain1), true);
+        Superlative m = NewSeasonAwards.fleeced(mixed, TradeBalance.compute(mixed.trades(), 17), Map.of(), Map.of(),
+                false, 4, Set.of(), teams(1, 2, 3));
+        // Roster 3: -10 then +25 = +15 over 2 trades; roster 1: +45 +10 -25 = +30; roster 2: -45 on 1 trade.
+        assertTrue(m.holders().isEmpty());
+        assertEquals("no team with 2 counted trades is behind (a hand-set floor)", m.emptyReason());
     }
 
     // ------------------------------------------------------------------ overrides and in-progress (CR-03, CR-05)

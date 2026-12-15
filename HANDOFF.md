@@ -1,5 +1,17 @@
 # Ball Knowers — handoff
 
+## 081 trade lab (2026-12-14) — built + live-verified locally, UNCOMMITTED
+
+Worktree `.claude/worktrees/081-trade-lab`, branch `081-trade-lab` off origin/main 7477c4c. No migration.
+`/leagues/:id/trade-lab`: pick give (your roster) / get (one partner), see each final regular-season week's stored
+credit per player on whoever held him, the roster-spot cost of a 2-for-1 (lowest started stored pickup, Waiver
+Warrior rule), net, running total, flags and provable locks. Full trail in `specs/081-trade-lab/`
+(plan-review.md, code-review.md, verification.md). Allan's decisions: stored pickups only, labelled (mid-week
+streamers are mostly absent from Sleeper's breakdown); a player already on the receiving side counts 0, flagged.
+Backend suite: 3239 / 7 failed / 32 skipped; the 7 also fail on the untouched base (local data). Web 3810 pass.
+Open: V-02 wording (LOW); other phone pages that don't opt into `.content.scrolls` lose trailing content under the
+bottom bar (shared layout, not fixed). Launch entries `081-api` (8181) / `081-web` (5281) in main's launch.json.
+
 ## CURRENT STATE 2026-11-18 (read this first; everything below is history)
 
 Checked against `git log origin/main` (tip `725d547`), `git worktree list`, Railway logs and prod on 2026-11-18.

@@ -331,4 +331,21 @@ class WaiverPickupAttributionTest {
         assertEquals(List.of(3, 7), result.get(1).contributions().get(0).startedWeeks());
         assertNull(result.get(2), "a trade arrival never counts");
     }
+
+    @Test
+    void arrivalAsPickup_findsMostRecentCountedArrivalAndRefusesExpiredTradedAndPreseason() {
+        Instant opens = Instant.parse("2026-10-21T00:00:00Z");
+        var adds = WaiverPickupAttribution.completedAdds(List.of(
+                tx(3, "a", "WAIVER", "complete", 1, "{\"100\":1}", Instant.parse("2026-11-01T00:00:00Z")),
+                tx(1, "b", "FREE_AGENT", "complete", 1, "{\"200\":1}", Instant.parse("2026-10-20T00:00:00Z")),
+                tx(4, "c", "TRADE", "complete", null, "{\"300\":1}", Instant.parse("2026-11-05T00:00:00Z"))));
+
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 8, 1, "100", opens).isPresent(), "week 8 is 5 weeks after add");
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 9, 1, "100", opens).isEmpty(), "six weeks expired");
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 2, 1, "100", opens).isEmpty(), "not yet added");
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 2, 1, "200", opens).isEmpty(), "preseason add");
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 2, 1, "200", null).isPresent(), "no cutoff known");
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 5, 1, "300", opens).isEmpty(), "trade arrival");
+        assertTrue(WaiverPickupAttribution.arrivalAsPickup(adds, 5, 2, "100", opens).isEmpty(), "other roster");
+    }
 }

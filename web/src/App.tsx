@@ -23,6 +23,7 @@ import ExpectedWins from './pages/ExpectedWins'
 import ScheduleGrid from './pages/ScheduleGrid'
 import Rivalries from './pages/Rivalries'
 import WeeklyPot from './pages/WeeklyPot'
+import TradeLab from './pages/TradeLab'
 import AdpCompare from './pages/AdpCompare'
 import StatCalculator from './pages/StatCalculator'
 import StatLeaderboard from './pages/StatLeaderboard'
@@ -204,6 +205,8 @@ const leaguePages = (
       path="/leagues/:sleeperLeagueId/weekly-pot"
       element={<KeyedByLeague page={WeeklyPot} gate="weeklyPot" />}
     />
+    {/* Spec 081: no gate on purpose -- the page's own availability answer says why a league can't use it. */}
+    <Route path="/leagues/:sleeperLeagueId/trade-lab" element={<KeyedByLeague page={TradeLab} />} />
     {/* Spec 043: unlisted on purpose (no nav link anywhere); the backend's admin token is the gate. */}
     <Route path="/admin/digest" element={<AdminDigest />} />
     {/* Spec 076: the owner's usage counts, unlisted the same way. */}
