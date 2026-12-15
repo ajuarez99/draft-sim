@@ -130,7 +130,8 @@ class AccessControlMvcIT {
     void leagueRoutesAre404WithNoIdentityAndForAStranger() throws Exception {
         for (String path : List.of("analysis", "history", "power", "ballot", "superlatives", "conduct-list",
                 "roster-management", "transactions", "expected-wins", "forecast", "weekly-report/1",
-                "player-trends", "recap/1", "players/4046", "stats?window=SEASON", "stats")) {
+                "player-trends", "recap/1", "players/4046", "stats?window=SEASON", "stats",
+                "trade-lab/rosters", "trade-lab?partner=1&give=a&get=b")) {
             mvc.perform(get("/api/leagues/" + LEAGUE + "/" + path)).andExpect(status().isNotFound());
             mvc.perform(get("/api/leagues/" + LEAGUE + "/" + path).header("X-Sleeper-User", ""))
                     .andExpect(status().isNotFound());

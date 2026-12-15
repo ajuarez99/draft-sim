@@ -121,16 +121,9 @@ public final class WaiverPickupAttribution {
 
         for (StarterWeek sw : starterWeeks) {
             for (String playerId : sw.starterIds()) {
-                CompletedAdd best = null;
-                for (CompletedAdd tx : parsed) {
-                    if (tx.week() > sw.week()) continue;
-                    if (!tx.playerId().equals(playerId) || tx.rosterId() != sw.rosterId()) continue;
-                    if (best == null || isMoreRecent(tx, best)) best = tx;
-                }
-                if (best == null) continue; // drafted, or never stored as added to this roster
-                if (!"WAIVER".equals(best.type()) && !"FREE_AGENT".equals(best.type())) continue;
-                if (isPreseason(best, seasonOpensAt)) continue;
-                if (sw.week() - best.week() >= PICKUP_WINDOW_WEEKS) continue; // the pickup has expired
+                CompletedAdd best = arrivalAsPickup(parsed, sw.week(), sw.rosterId(), playerId, seasonOpensAt)
+                        .orElse(null);
+                if (best == null) continue;
 
                 String key = sw.rosterId() + ":" + playerId;
                 usedByKey.computeIfAbsent(key, k -> new TreeMap<>())
@@ -169,6 +162,28 @@ public final class WaiverPickupAttribution {
             out.put(e.getKey(), new RosterTotal(e.getKey(), round2(total), contributions));
         }
         return out;
+    }
+
+    /**
+     * The one "is this player a counted pickup on this roster in this week" lookup: his most
+     * recent arrival on {@code rosterId} by (week, createdAt) with {@code week <= week}, only if
+     * it was a WAIVER or FREE_AGENT add, not made before {@code seasonOpensAt}, and within
+     * {@link #PICKUP_WINDOW_WEEKS}. Empty otherwise (drafted, traded in, preseason, expired).
+     * Extracted from {@link #attribute} unchanged so the trade lab uses the same rule.
+     */
+    public static Optional<CompletedAdd> arrivalAsPickup(List<CompletedAdd> parsed, int week, int rosterId,
+                                                         String playerId, Instant seasonOpensAt) {
+        CompletedAdd best = null;
+        for (CompletedAdd tx : parsed) {
+            if (tx.week() > week) continue;
+            if (!tx.playerId().equals(playerId) || tx.rosterId() != rosterId) continue;
+            if (best == null || isMoreRecent(tx, best)) best = tx;
+        }
+        if (best == null) return Optional.empty(); // drafted, or never stored as added to this roster
+        if (!"WAIVER".equals(best.type()) && !"FREE_AGENT".equals(best.type())) return Optional.empty();
+        if (isPreseason(best, seasonOpensAt)) return Optional.empty();
+        if (week - best.week() >= PICKUP_WINDOW_WEEKS) return Optional.empty(); // the pickup has expired
+        return Optional.of(best);
     }
 
     /** Added before opening day. An add with no stored time can't be placed, so it is not excluded. */

@@ -169,6 +169,23 @@ export function useAllLeagues(enabled: boolean): LeagueLineage[] {
  * the rail. Until the drafts resolve (or if they cannot), every season maps to the route's own id.
  */
 export function useSeasonLeagueIds(routeLeagueId: string | undefined): (season: number | null | undefined) => string {
+  const drafts = useRouteDrafts(routeLeagueId)
+  return (season) => (drafts && routeLeagueId ? leagueIdForSeason(drafts, routeLeagueId, season) : (routeLeagueId ?? ''))
+}
+
+/**
+ * The Sleeper league id of the NEWEST season in the route league's lineage (the same `lineage.current` the
+ * rail's links use). For a page that exists only for the current season. Until the drafts resolve, or if
+ * they cannot, it is the route's own id.
+ */
+export function useCurrentLeagueId(routeLeagueId: string | undefined): string {
+  const drafts = useRouteDrafts(routeLeagueId)
+  if (!drafts || !routeLeagueId) return routeLeagueId ?? ''
+  const lineage = leagueLineages(drafts).find((l) => l.seasons.some((s) => s.sleeperLeagueId === routeLeagueId))
+  return lineage?.current.sleeperLeagueId ?? routeLeagueId
+}
+
+function useRouteDrafts(routeLeagueId: string | undefined): DraftSummary[] | null {
   const [drafts, setDrafts] = useState<DraftSummary[] | null>(null)
 
   useEffect(() => {
@@ -186,7 +203,7 @@ export function useSeasonLeagueIds(routeLeagueId: string | undefined): (season: 
     }
   }, [routeLeagueId])
 
-  return (season) => (drafts && routeLeagueId ? leagueIdForSeason(drafts, routeLeagueId, season) : (routeLeagueId ?? ''))
+  return drafts
 }
 
 function findLineage(lineages: LeagueLineage[], ref: NonNullable<RailLeagueRef>): LeagueLineage | null {

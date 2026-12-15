@@ -1,0 +1,19 @@
+Backend (T001, backend half only), 2026-12-14, Postgres 5433 up.
+NOT a true untouched-tree baseline: T002 edits were already in the tree when the suite was first run.
+Full `.\gradlew.bat test` after T002-T019: 3232 tests, 7 failed, 32 skipped.
+Failures are local-data dependent (this 5433 cluster has no 2024/2025 player_game rows), not trade-lab code:
+  AdminDigestControllerIT.anExplicitDateIsAccepted, DraftGradesReadIT.nba2025,
+  PlayerStatsReadIT (2 tests), PlayerTrendsReadIT.nba2026ReadsLastSeasonUntilItHasGames,
+  LeagueRepositorySuccessorIT.seasons_from2024ListsNewestFirstWithGamesFlags.
+Trade-lab classes: TradeLabTest 17/17, TradeLabControllerMvcIT 5/5 (0 skipped), AccessControlMvcIT 23/23.
+Web half of T001 not run (web is another builder's).
+
+## Pre-existing failures confirmed (parent session, 2026-12-14)
+Re-ran the 7 failing ITs on an untouched detached worktree at 7477c4c (the branch base):
+AdminDigestControllerIT, DraftGradesReadIT, PlayerStatsReadIT, PlayerTrendsReadIT, LeagueRepositorySuccessorIT
+-> 18 tests completed, 7 failed — the same 7 (the 7th is PlayerStatsReadIT.theCupFinalIsNotCounted...).
+So they are local-data failures (5433 has no 2024/2025 player_game rows), not caused by spec 081.
+(T001 web half recorded above; backend half is the backend builder's.)
+== WEB after trade-lab build ==
+tsc -b exit 0; npm run build OK; vitest: 230 files, 3804 tests, 0 skipped; only failure is the pre-existing
+usageVocabulary CRLF/vocabulary-regeneration one (see above; now also needs the new /trade-lab route in the JSON).

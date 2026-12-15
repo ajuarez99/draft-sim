@@ -350,7 +350,7 @@ public final class OwnershipTimeline {
      * (the week is then that roster's alone); otherwise {@code rosters} is every roster listing
      * him, and {@code duplicate} when that is two or more.
      */
-    private record Holding(Integer startedBy, Set<Integer> rosters, boolean duplicate) {
+    record Holding(Integer startedBy, Set<Integer> rosters, boolean duplicate) {
         static final Holding NONE = new Holding(null, Set.of(), false);
     }
 
@@ -366,6 +366,21 @@ public final class OwnershipTimeline {
     }
 
     private record Counted(List<Integer> weeks, double started, double bench, List<Integer> duplicates) {}
+
+    /**
+     * The week-holding rule, shared with the trade lab: the roster that started the player holds him alone;
+     * otherwise every roster listing him (a duplicate when two or more). {@code rows} are one week's rows
+     * (null or empty means nobody holds him).
+     */
+    static Holding holdingOf(List<WeekRow> rows, String player) {
+        if (rows == null) return Holding.NONE;
+        for (WeekRow r : rows) {
+            if (r.starters().contains(player)) return new Holding(r.rosterId(), Set.of(r.rosterId()), false);
+        }
+        Set<Integer> listing = new LinkedHashSet<>();
+        for (WeekRow r : rows) if (r.points().containsKey(player)) listing.add(r.rosterId());
+        return new Holding(null, listing, listing.size() > 1);
+    }
 
     private static final class Weeks {
         private final TreeMap<Integer, List<WeekRow>> byWeek = new TreeMap<>();
@@ -383,14 +398,7 @@ public final class OwnershipTimeline {
         }
 
         Holding holding(int week, String player) {
-            List<WeekRow> rows = byWeek.get(week);
-            if (rows == null) return Holding.NONE;
-            for (WeekRow r : rows) {
-                if (r.starters().contains(player)) return new Holding(r.rosterId(), Set.of(r.rosterId()), false);
-            }
-            Set<Integer> listing = new LinkedHashSet<>();
-            for (WeekRow r : rows) if (r.points().containsKey(player)) listing.add(r.rosterId());
-            return new Holding(null, listing, listing.size() > 1);
+            return holdingOf(byWeek.get(week), player);
         }
 
         WeekRow row(int week, int rosterId) {
