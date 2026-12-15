@@ -264,4 +264,26 @@ class PlayerContributionsTest {
         assertEquals(12, s.playerStandings().size());
         assertEquals(1, s.playerHolders().size(), "playerHolders stays tied-top only");
     }
+
+    /** Spec 080 T004: a null player id (a pick that hasn't become a player) must not throw, and non-null order is unchanged. */
+    @Test
+    void rankContributionsToleratesNullPlayerIds() {
+        var h1 = new SeasonSuperlativesService.Holder(1, null, "Alpha", null, null);
+        var h2 = new SeasonSuperlativesService.Holder(2, null, "Bravo", null, null);
+        List<SeasonSuperlativesService.RawContribution> raw = List.of(
+                new SeasonSuperlativesService.RawContribution(h2, null, "Pick 5", null, 3.0, null),
+                new SeasonSuperlativesService.RawContribution(h1, null, "Pick 5", null, 3.0, null),
+                new SeasonSuperlativesService.RawContribution(h1, "z", "Zed", "C", 3.0, null),
+                new SeasonSuperlativesService.RawContribution(h1, "a", "Zed", "C", 3.0, null),
+                new SeasonSuperlativesService.RawContribution(h1, "m", "Mid", "C", 9.0, null));
+        List<PlayerContribution> out = SeasonSuperlativesService.rankContributions(raw);
+        assertEquals(5, out.size());
+        assertEquals("m", out.get(0).playerId());
+        // Equal value and name: non-null ids order naturally, null ids sort last, then roster id breaks the tie.
+        assertEquals("Pick 5", out.get(1).playerName());
+        assertEquals(1, out.get(1).team().rosterId());
+        assertEquals(2, out.get(2).team().rosterId());
+        assertEquals("a", out.get(3).playerId());
+        assertEquals("z", out.get(4).playerId());
+    }
 }

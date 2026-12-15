@@ -36,6 +36,7 @@ const KINDS = [
   'HIGHEST_WEEK', 'LOWEST_WEEK', 'BIGGEST_BLOWOUT', 'CLOSEST_GAME', 'CLOSE_WINS', 'CLOSE_LOSSES',
   'LUCKIEST', 'UNLUCKIEST', 'MOST_BENCH_POINTS', 'WAIVER_WIRE_WARRIOR', 'JABARI_SMITH_JR',
   'JOEL_EMBIID', 'UNETHICAL', 'TRENDING_TONY',
+  'HEATER', 'ICE_COLD', 'MR_CONSISTENT', 'BOOM_OR_BUST', 'EMPTY_SEAT', 'FLEECED',
 ] as const
 
 function notBuiltYet(kind: (typeof KINDS)[number]): Superlative {
@@ -1723,7 +1724,118 @@ describe('Superlatives player links', () => {
     expect(await screen.findByText('The Trending Tony')).toBeInTheDocument()
     expect(screen.getByText('60% of pickups trending')).toBeInTheDocument()
     const titles = screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)
-    expect(titles[titles.length - 1]).toBe('The Trending Tony')
+    // Spec 080: the six new kinds follow The Trending Tony, in contract order.
+    const tonyAt = titles.indexOf('The Trending Tony')
+    expect(titles.slice(tonyAt)).toEqual([
+      'The Trending Tony', 'Heater', 'Ice Cold', 'Mr. Consistent', 'Boom or Bust', 'Empty Seat', 'Fleeced',
+    ])
+  })
+
+  // ---- spec 080: six more awards -----------------------------------------------------------------
+
+  const t3 = { rosterId: 3, managerId: 30, teamName: 'Gamma', username: null, avatarId: null }
+  function newKind(kind: Superlative['kind'], unit: Superlative['unit'], value: number, detail: Superlative['detail']): Superlative {
+    return {
+      kind, available: true, reason: null, early: false, value, unit, holders: [t3], emptyReason: null, detail,
+      coverage: null, playerHolders: [], standings: [], playerStandings: [], playerContributions: [], trendingCoverage: null,
+    }
+  }
+  const streak = (over: Record<string, unknown>) => newKind('HEATER', 'STREAK', 6, [
+    { type: 'STREAK', rosterId: 3, runType: 'WIN', length: 6, fromWeek: 3, throughWeek: 8, active: false, throughWeekFinal: true, ...over } as never,
+  ])
+
+  it('Heater: "6 games straight" once, the weeks on the holder line', async () => {
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), streak({})))
+    render(<Superlatives />)
+    expect(await screen.findByText('6 games straight')).toBeInTheDocument()
+    expect(screen.getByText('weeks 3–8')).toBeInTheDocument()
+  })
+
+  it('Heater: "still going" only when active and final; "in progress" when the week is not final', async () => {
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), streak({ active: true })))
+    const { unmount } = render(<Superlatives />)
+    expect(await screen.findByText('weeks 3–8 · still going')).toBeInTheDocument()
+    unmount()
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), streak({ active: true, throughWeekFinal: false })))
+    render(<Superlatives />)
+    expect(await screen.findByText('weeks 3–8 · through week 8, in progress')).toBeInTheDocument()
+    expect(screen.queryByText(/still going/)).not.toBeInTheDocument()
+  })
+
+  it('Mr. Consistent: the figure says what it is compared with and the holder line labels each number', async () => {
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), newKind('MR_CONSISTENT', 'SPREAD_PCT', 12.1, [
+      { type: 'SPREAD', rosterId: 3, weeks: 13, mean: 118.42, sd: 21.6, cvPct: 12.1, rawCvPct: 18.2 } as never,
+    ])))
+    render(<Superlatives />)
+    expect(await screen.findByText('±12.1% week to week, vs. the league average')).toBeInTheDocument()
+    expect(screen.getByText('average 118.4 pts a week over 13 weeks · own week-to-week spread ±21.6 pts (±18.2% of own average)')).toBeInTheDocument()
+  })
+
+  it('Empty Seat: singular and plural figure, weeks, and a reason breakdown that skips zeros', async () => {
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), newKind('EMPTY_SEAT', 'SLOTS', 7, [
+      { type: 'DEAD_SLOTS', rosterId: 3, slots: 7, weeksWithDeadSlot: 4, byReason: { EMPTY: 0, DID_NOT_PLAY: 5, NO_GAME: 2 }, unjudged: 1 } as never,
+    ])))
+    const { unmount } = render(<Superlatives />)
+    expect(await screen.findByText('7 dead slots')).toBeInTheDocument()
+    expect(screen.getByText("in 4 weeks · 5 didn't play, 2 had no game · 1 slot couldn't be checked")).toBeInTheDocument()
+    unmount()
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), newKind('EMPTY_SEAT', 'SLOTS', 1, [
+      { type: 'DEAD_SLOTS', rosterId: 3, slots: 1, weeksWithDeadSlot: 1, byReason: { EMPTY: 1 }, unjudged: 0 } as never,
+    ])))
+    render(<Superlatives />)
+    expect(await screen.findByText('1 dead slot')).toBeInTheDocument()
+    expect(screen.getByText('in 1 week · 1 left empty')).toBeInTheDocument()
+  })
+
+  it('Fleeced: a real minus sign, never a hyphen', async () => {
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), newKind('FLEECED', 'POINTS', -84.2, [
+      { type: 'TRADE_BALANCE', rosterId: 3, balance: -84.2, tradesCounted: 3, notCounted: [{ txId: 'x', week: 14, why: 'after the regular season' }] } as never,
+    ])))
+    render(<Superlatives />)
+    expect(await screen.findByText('−84.20 net points on trades')).toBeInTheDocument()
+    expect(screen.getByText('3 trades counted · 1 not counted')).toBeInTheDocument()
+  })
+
+  const stRow = (rank: number, id: number, name: string, value: number, note: string | null) => ({
+    rank, team: { rosterId: id, managerId: id * 10, teamName: name, username: null, avatarId: null },
+    value, note, hasValue: true, missingReason: null,
+  })
+
+  it('V-03: a new kind with no holders but standings still shows See all; an older kind keeps spec 010 rule', async () => {
+    const empty = (kind: Superlative['kind'], unit: Superlative['unit']): Superlative => ({
+      ...newKind(kind, unit, 0, []), holders: [], emptyReason: 'no team has 2 dead slots yet (a hand-set floor)',
+      standings: [stRow(1, 3, 'Team C', 1, 'wk 4')],
+    })
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), empty('EMPTY_SEAT', 'SLOTS')))
+    const { unmount } = render(<Superlatives />)
+    expect(await screen.findByText('no team has 2 dead slots yet (a hand-set floor)')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'See all' }).length).toBeGreaterThan(0)
+    unmount()
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), empty('HIGHEST_WEEK', 'POINTS')))
+    render(<Superlatives />)
+    expect(await screen.findByText('no team has 2 dead slots yet (a hand-set floor)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'See all' })).not.toBeInTheDocument()
+  })
+
+  it('V-02: a spread standings row prints the sentence once as the note and only the percent as the figure', async () => {
+    const sentence = '±4.4% week to week, vs. the league average'
+    fetchSuperlatives.mockResolvedValue(withKind(baseline(), {
+      ...newKind('MR_CONSISTENT', 'SPREAD_PCT', 4.4, [
+        { type: 'SPREAD', rosterId: 3, weeks: 8, mean: 205.5, sd: 9, cvPct: 4.4, rawCvPct: 4.4 } as never,
+      ]),
+      standings: [stRow(1, 3, 'Team C', 4.4, sentence)],
+    }))
+    render(<Superlatives />)
+    await userEvent.click(await screen.findByRole('button', { name: 'See all' }))
+    const dialog = screen.getByRole('region', { name: /full standings/ })
+    expect(within(dialog).getAllByText(sentence)).toHaveLength(1)
+    expect(within(dialog).getByText('±4.4%')).toBeInTheDocument()
+  })
+
+  it('standingFigure signs FLEECED both ways and leaves zero unsigned', () => {
+    expect(standingFigure('FLEECED', 'POINTS', -84.2)).toBe('−84.20 net points on trades')
+    expect(standingFigure('FLEECED', 'POINTS', 12.3)).toBe('+12.30 net points on trades')
+    expect(standingFigure('FLEECED', 'POINTS', 0)).toBe('0.00 net points on trades')
   })
 
   it('How this works explains the platform-wide list, the top-15 rule, the judging window and the credit', async () => {

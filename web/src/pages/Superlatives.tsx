@@ -18,6 +18,7 @@ import { hueForIndex } from '../hue'
 import { useLeagueDataVersion } from '../leagueDataVersion'
 import { TITLES } from '../awardTitles'
 import { scoreSourceNotes } from '../lib/scoreSource'
+import { signedNetPoints } from '../lib/netPoints'
 
 /**
  * specs/008-season-superlatives US1: the season's extremes and close games.
@@ -213,7 +214,9 @@ function SuperlativeCard({
   // button (the keyboard/screen-reader path); the card body also opens it, but
   // for the mouse only -- no role or tabIndex on the <article>. State lives here
   // so `standingFigure` closes over this card's own kind and unit.
-  const openable = s.available && !isEmpty && (s.standings.length > 0 || s.playerStandings.length > 0)
+  // Spec 080 V-03: the six new kinds open their standings even with no holders (FR-003); older kinds keep spec 010's rule.
+  const openable =
+    s.available && (!isEmpty || SPEC_080_KINDS.has(s.kind)) && (s.standings.length > 0 || s.playerStandings.length > 0)
   const [open, setOpen] = useState(false)
   // Spec 040: the commissioner's list opens in place from the UNETHICAL card, whatever the award's own
   // state -- available, empty or not openable (plan-review F3).
@@ -296,7 +299,7 @@ function SuperlativeCard({
       <div className="sl-row-stat">
         {s.available && !isEmpty && !isPlayerHeadedKind && showSharedValue && s.value != null && (
           <p className="sl-value">
-            {isCloseGameKind ? formatCloseGameCount(s.kind, s.value) : formatValue(s.value, s.unit)}
+            {isCloseGameKind ? formatCloseGameCount(s.kind, s.value) : standingFigure(s.kind, s.unit, s.value)}
             {isCloseGameKind && (
               <span className="muted small"> by under {closeGameMargin} points</span>
             )}
@@ -336,9 +339,16 @@ function SuperlativeCard({
           hue={hue}
           leagueId={leagueId}
           sport={sport}
-          figure={(v) => standingFigure(s.kind, s.unit, v)}
+          // V-02: the row's note already carries the sentence; the figure is just the number. The card headline keeps the sentence.
+          figure={(v) => (s.unit === 'SPREAD_PCT' ? `±${v.toFixed(1)}%` : standingFigure(s.kind, s.unit, v))}
           // Spec 051 F6: a player row's figure is the pickup's trending RANK, not a count, so it can't share `figure`.
-          contributionFigure={s.kind === 'TRENDING_TONY' ? (v) => `#${v} trending` : undefined}
+          contributionFigure={
+            s.kind === 'TRENDING_TONY'
+              ? (v) => `#${v} trending`
+              : s.kind === 'FLEECED'
+              ? (v) => signedPoints(v)
+              : undefined
+          }
         />
       )}
 
@@ -369,6 +379,11 @@ function TrophyIcon() {
   )
 }
 
+/** Spec 080's six kinds: FR-003 gives each full standings even when no team holds the award yet. */
+const SPEC_080_KINDS = new Set<Superlative['kind']>([
+  'HEATER', 'ICE_COLD', 'MR_CONSISTENT', 'BOOM_OR_BUST', 'EMPTY_SEAT', 'FLEECED',
+])
+
 /**
  * One figure per standings row (amendment 10): the card has no single value
  * formatter -- some kinds print a shared value line, others fold the figure into
@@ -384,7 +399,15 @@ export function standingFigure(kind: Superlative['kind'], unit: Superlative['uni
   if (kind === 'UNETHICAL') return `${value} ${value === 1 ? 'player-week' : 'player-weeks'}`
   // B4: every Embiid figure is an estimate, same wording as the card.
   if (kind === 'JOEL_EMBIID') return `${value.toFixed(2)} estimated points lost`
+  // Spec 080 (FLEECED): the sign is the point, and a real minus, not a hyphen. Trades are what the points are on.
+  if (kind === 'FLEECED') return `${signedNetPoints(value)} on trades`
   return formatValue(value, unit)
+}
+
+/** "+12.30 points" / "−84.20 points" (U+2212); zero carries no sign. A single player's row, not a team total. */
+function signedPoints(value: number): string {
+  const sign = value > 0 ? '+' : value < 0 ? '−' : ''
+  return `${sign}${Math.abs(value).toFixed(2)} points`
 }
 
 function formatValue(value: number, unit: Superlative['unit']): string {
@@ -394,6 +417,11 @@ function formatValue(value: number, unit: Superlative['unit']): string {
   if (unit === 'ADDS') return `${value} ${value === 1 ? 'add' : 'adds'}`
   // Spec 058: TRENDING_TONY's share of a team's judged pickups that were on the trending list.
   if (unit === 'PERCENT') return `${value}% of pickups trending`
+  // Spec 080. STREAK: the holder line carries the weeks. SPREAD_PCT is the week-normalised CV, so it says what it is
+  // compared with. SLOTS counts dead starting slots, not players.
+  if (unit === 'STREAK') return `${value} ${value === 1 ? 'game' : 'games'} straight`
+  if (unit === 'SPREAD_PCT') return `±${value.toFixed(1)}% week to week, vs. the league average`
+  if (unit === 'SLOTS') return `${value} dead ${value === 1 ? 'slot' : 'slots'}`
   return String(value)
 }
 

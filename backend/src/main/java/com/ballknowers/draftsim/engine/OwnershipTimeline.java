@@ -116,7 +116,7 @@ public final class OwnershipTimeline {
 
     /** {@code sides} ranked by started total, descending. */
     public record Evaluated(String txId, int leg, Instant acceptedAt, boolean assetsLoaded,
-                            Verdict verdict, List<Side> sides) {}
+                            Verdict verdict, List<Side> sides, Set<Integer> givers) {}
 
     /** Below this a margin reads as even (data-model.md). */
     static final double EVEN_BELOW = 0.05;
@@ -154,7 +154,7 @@ public final class OwnershipTimeline {
                 .thenComparingInt(Side::rosterId));
 
         return new Evaluated(t.txId(), t.leg(), t.acceptedAt(), t.assetsLoaded(),
-                verdict(sides, in.seasonComplete()), List.copyOf(sides));
+                verdict(sides, in.seasonComplete()), List.copyOf(sides), Set.copyOf(givers));
     }
 
     /** The rosters that gave something up in {@code t}: a player's old roster, or a FAAB sender. */

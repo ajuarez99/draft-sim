@@ -33,6 +33,13 @@ export default function AwardWinners({
       {renderBody()}
       {/* Spec 051 FR-007: the coverage line prints whenever the card is available, holders or not -- an
           empty card ("no team has 5 judged pickups yet") still owes the reader what was judged. */}
+      {/* Spec 080 V-01: an empty card still owes the reader what was left out of its weeks. */}
+      {s.available && isEmpty && s.coverage && (
+        <p className="muted small sl-coverage">
+          {s.coverage.weeksCovered} of {s.coverage.weeksCovered + s.coverage.weeksExcluded} weeks
+          {s.coverage.reasons.length > 0 ? ` — ${s.coverage.reasons.join('; ')}` : ''}
+        </p>
+      )}
       {s.available && s.trendingCoverage && (
         <p className="muted small sl-coverage">{trendingCoverageLine(s.trendingCoverage, throughWeek, sport)}</p>
       )}
@@ -287,6 +294,53 @@ function holderDetailLines(
             {` — ${label}`}
           </>
         )
+      })
+  }
+  // Spec 080. Each line labels every number; the card's figure column already carries the headline value.
+  if (s.kind === 'HEATER' || s.kind === 'ICE_COLD') {
+    return rows
+      .filter((d): d is Extract<SuperlativeDetail, { type: 'STREAK' }> => d.type === 'STREAK')
+      .map((d) => {
+        const tail = d.active
+          ? d.throughWeekFinal
+            ? ' · still going'
+            : ` · through week ${d.throughWeek}, in progress`
+          : ''
+        return `${weekSpan(d.fromWeek, d.throughWeek)}${tail}`
+      })
+  }
+  if (s.kind === 'MR_CONSISTENT' || s.kind === 'BOOM_OR_BUST') {
+    return rows
+      .filter((d): d is Extract<SuperlativeDetail, { type: 'SPREAD' }> => d.type === 'SPREAD')
+      .map(
+        (d) =>
+          `average ${d.mean.toFixed(1)} pts a week over ${d.weeks} weeks · ` +
+          `own week-to-week spread ±${d.sd.toFixed(1)} pts (±${d.rawCvPct.toFixed(1)}% of own average)`,
+      )
+  }
+  if (s.kind === 'EMPTY_SEAT') {
+    return rows
+      .filter((d): d is Extract<SuperlativeDetail, { type: 'DEAD_SLOTS' }> => d.type === 'DEAD_SLOTS')
+      .map((d) => {
+        const reasons = [
+          [d.byReason.EMPTY, 'left empty'],
+          [d.byReason.DID_NOT_PLAY, "didn't play"],
+          [d.byReason.NO_GAME, 'had no game'],
+        ]
+          .filter(([n]) => (n as number) > 0)
+          .map(([n, label]) => `${n} ${label}`)
+        const parts = [`in ${d.weeksWithDeadSlot} ${d.weeksWithDeadSlot === 1 ? 'week' : 'weeks'}`]
+        if (reasons.length > 0) parts.push(reasons.join(', '))
+        if (d.unjudged > 0) parts.push(`${d.unjudged} ${d.unjudged === 1 ? 'slot' : 'slots'} couldn't be checked`)
+        return parts.join(' · ')
+      })
+  }
+  if (s.kind === 'FLEECED') {
+    return rows
+      .filter((d): d is Extract<SuperlativeDetail, { type: 'TRADE_BALANCE' }> => d.type === 'TRADE_BALANCE')
+      .map((d) => {
+        const counted = `${d.tradesCounted} ${d.tradesCounted === 1 ? 'trade' : 'trades'} counted`
+        return d.notCounted.length > 0 ? `${counted} · ${d.notCounted.length} not counted` : counted
       })
   }
   return []

@@ -95,6 +95,17 @@ describe('AwardWinners', () => {
     expect(screen.getByText(/90.25 points left on the bench/)).toBeInTheDocument()
   })
 
+  it('V-01: an available card with no holders still prints its coverage note', () => {
+    show(award({
+      kind: 'EMPTY_SEAT',
+      holders: [],
+      emptyReason: 'no team has 2 dead slots yet (a hand-set floor)',
+      coverage: { weeksCovered: 7, weeksExcluded: 1, reasons: ["week 8 isn't final yet, so it isn't counted"] },
+    }))
+    expect(screen.getByText('no team has 2 dead slots yet (a hand-set floor)')).toBeInTheDocument()
+    expect(screen.getByText(/7 of 8 weeks — week 8 isn't final yet/)).toBeInTheDocument()
+  })
+
   // ---- spec 051: The Trending Tony ----------------------------------------------------------------
 
   const tonyHolder = { rosterId: 7, managerId: 70, teamName: 'Chasers', username: null, avatarId: null }
@@ -146,5 +157,43 @@ describe('AwardWinners', () => {
     show(tony({ available: false, reason, holders: [], detail: [], value: null, unit: null, trendingCoverage: null }))
     expect(screen.getByText(reason)).toBeInTheDocument()
     expect(screen.queryByText(/pickups judged/)).not.toBeInTheDocument()
+  })
+
+  // ---- spec 080: the four new detail lines ----
+  const holder = { rosterId: 3, managerId: 30, teamName: 'Gamma', username: null, avatarId: null }
+
+  it('streak: a finished run prints the weeks with no "still going"', () => {
+    show(award({ kind: 'ICE_COLD', unit: 'STREAK', value: 4, holders: [holder], detail: [
+      { type: 'STREAK', rosterId: 3, runType: 'LOSS', length: 4, fromWeek: 2, throughWeek: 5, active: false, throughWeekFinal: true },
+    ] }))
+    expect(screen.getByText('weeks 2–5')).toBeInTheDocument()
+  })
+
+  it('streak: a run in a non-final week says "in progress", not "still going"', () => {
+    show(award({ kind: 'HEATER', unit: 'STREAK', value: 3, holders: [holder], detail: [
+      { type: 'STREAK', rosterId: 3, runType: 'WIN', length: 3, fromWeek: 4, throughWeek: 6, active: true, throughWeekFinal: false },
+    ] }))
+    expect(screen.getByText('weeks 4–6 · through week 6, in progress')).toBeInTheDocument()
+  })
+
+  it('spread: labels the average, the weeks and the raw swing', () => {
+    show(award({ kind: 'BOOM_OR_BUST', unit: 'SPREAD_PCT', value: 20, holders: [holder], detail: [
+      { type: 'SPREAD', rosterId: 3, weeks: 10, mean: 100, sd: 25, cvPct: 20, rawCvPct: 25 },
+    ] }))
+    expect(screen.getByText('average 100.0 pts a week over 10 weeks · own week-to-week spread ±25.0 pts (±25.0% of own average)')).toBeInTheDocument()
+  })
+
+  it('dead slots: weeks plus a reason breakdown without the zero reasons', () => {
+    show(award({ kind: 'EMPTY_SEAT', unit: 'SLOTS', value: 3, holders: [holder], detail: [
+      { type: 'DEAD_SLOTS', rosterId: 3, slots: 3, weeksWithDeadSlot: 2, byReason: { EMPTY: 3 }, unjudged: 0 },
+    ] }))
+    expect(screen.getByText('in 2 weeks · 3 left empty')).toBeInTheDocument()
+  })
+
+  it('trade balance: counted and not counted, nothing hidden', () => {
+    show(award({ kind: 'FLEECED', unit: 'POINTS', value: -5, holders: [holder], detail: [
+      { type: 'TRADE_BALANCE', rosterId: 3, balance: -5, tradesCounted: 1, notCounted: [{ txId: '1', week: 14, why: 'after the regular season' }] },
+    ] }))
+    expect(screen.getByText('1 trade counted · 1 not counted')).toBeInTheDocument()
   })
 })

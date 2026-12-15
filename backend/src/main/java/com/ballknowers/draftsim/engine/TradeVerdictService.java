@@ -91,6 +91,50 @@ public class TradeVerdictService {
                             Map<Integer, Long> managerByRoster,
                             Map<Integer, Map<String, Integer>> rankByWeek,
                             Map<String, String> externalNames) {
+        Loaded loaded = load(league, rows, breakdowns, playersBySleeperId, managerByRoster);
+        List<OwnershipTimeline.Evaluated> evaluated = loaded.evaluated();
+        ScoredWeeks.Snapshot snapshot = loaded.snapshot();
+        boolean seasonFinal = loaded.seasonFinal();
+        boolean assetsLoaded = loaded.assetsLoaded();
+        OwnershipTimeline.Analysis analysis = OwnershipTimeline.analyze(loaded.inputs(),
+                key -> playersBySleeperId.containsKey(key) ? playersBySleeperId.get(key).name() : "Player " + key,
+                rosterId -> nameByRoster.getOrDefault(rosterId, "Roster " + rosterId));
+
+        List<TradeResult> out = new ArrayList<>();
+        for (OwnershipTimeline.Evaluated e : evaluated) {
+            out.add(translate(e, playersBySleeperId, externalNames, nameByRoster, rankByWeek, analysis));
+        }
+        // Newest accepted first. Never by stored id: ids are not chronological (lessons #43).
+        out.sort(Comparator.comparing(TradeResult::acceptedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(TradeResult::txId));
+        return new Result(out, snapshot.latestFinal(), seasonFinal, assetsLoaded, analysis.reconciliation());
+    }
+
+    /**
+     * The raw, unrounded evaluation (spec 080 F5): the one loading path, not on the wire.
+     * {@code assetsLoaded} is false when any trade's draft-pick/FAAB payload was never stored.
+     * Each trade's own flag is {@link OwnershipTimeline.Evaluated#assetsLoaded()}.
+     */
+    public record Evaluation(List<OwnershipTimeline.Evaluated> trades, boolean assetsLoaded) {}
+
+    private record Loaded(OwnershipTimeline.Inputs inputs, List<OwnershipTimeline.Evaluated> evaluated,
+                          boolean assetsLoaded, ScoredWeeks.Snapshot snapshot, boolean seasonFinal) {}
+
+    /** Same inputs as {@link #forLeague} minus names and ranks, which only the wire shape needs. */
+    public Evaluation evaluate(LeagueRepository.LeagueRow league,
+                               List<LeagueTransactionRepository.Row> rows,
+                               List<RosterWeekPointsRepository.WeekBreakdown> breakdowns,
+                               Map<String, Player> playersBySleeperId,
+                               Map<Integer, Long> managerByRoster) {
+        Loaded l = load(league, rows, breakdowns, playersBySleeperId, managerByRoster);
+        return new Evaluation(l.evaluated(), l.assetsLoaded());
+    }
+
+    private Loaded load(LeagueRepository.LeagueRow league,
+                        List<LeagueTransactionRepository.Row> rows,
+                        List<RosterWeekPointsRepository.WeekBreakdown> breakdowns,
+                        Map<String, Player> playersBySleeperId,
+                        Map<Integer, Long> managerByRoster) {
         ScoredWeeks.Snapshot snapshot = scoredWeeks.of(league.id());
 
         // ---- moves (every completed one, in acceptance order) and trades (with their picks and FAAB)
@@ -137,19 +181,7 @@ public class TradeVerdictService {
         OwnershipTimeline.Inputs inputs = new OwnershipTimeline.Inputs(
                 league.season(), weeks, moves, trades, drafted, draftComplete, slotToManager,
                 managerByRoster, snapshot.finalWeeks(), seasonFinal);
-        List<OwnershipTimeline.Evaluated> evaluated = OwnershipTimeline.evaluate(inputs);
-        OwnershipTimeline.Analysis analysis = OwnershipTimeline.analyze(inputs,
-                key -> playersBySleeperId.containsKey(key) ? playersBySleeperId.get(key).name() : "Player " + key,
-                rosterId -> nameByRoster.getOrDefault(rosterId, "Roster " + rosterId));
-
-        List<TradeResult> out = new ArrayList<>();
-        for (OwnershipTimeline.Evaluated e : evaluated) {
-            out.add(translate(e, playersBySleeperId, externalNames, nameByRoster, rankByWeek, analysis));
-        }
-        // Newest accepted first. Never by stored id: ids are not chronological (lessons #43).
-        out.sort(Comparator.comparing(TradeResult::acceptedAt, Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(TradeResult::txId));
-        return new Result(out, snapshot.latestFinal(), seasonFinal, assetsLoaded, analysis.reconciliation());
+        return new Loaded(inputs, OwnershipTimeline.evaluate(inputs), assetsLoaded, snapshot, seasonFinal);
     }
 
     // ------------------------------------------------------------------ translation

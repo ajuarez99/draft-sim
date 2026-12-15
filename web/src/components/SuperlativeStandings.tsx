@@ -62,7 +62,8 @@ type Props = {
 export default function SuperlativeStandings({ s, title, hue, leagueId, sport, figure, contributionFigure = figure }: Props) {
   const titleId = useId()
   const isPlayers = s.kind === 'JABARI_SMITH_JR'
-  const hasContributions = s.playerContributions.length > 0
+  // Spec 080 F17: FLEECED's rows are trades, so only the team drilldown makes sense; no Players view.
+  const hasContributions = s.playerContributions.length > 0 && s.kind !== 'FLEECED'
   const [view, setView] = useState<View>(DEFAULT_PLAYERS_VIEW.has(s.kind) ? 'players' : 'teams')
   const showPlayersView = hasContributions && view === 'players'
   // Spec 058: the Teams-view row whose own players are open (one at a time); null = none.
@@ -112,9 +113,11 @@ export default function SuperlativeStandings({ s, title, hue, leagueId, sport, f
         <span className="sl-standing-rank">{c.rank}</span>
         <span className="sl-standing-who">
           <span className="sl-standing-name">
-            <PlayerLink sleeperLeagueId={leagueId} sleeperPlayerId={c.playerId} sport={sport}>
-              {c.playerName}
-            </PlayerLink>
+            {c.playerId == null ? c.playerName : (
+              <PlayerLink sleeperLeagueId={leagueId} sleeperPlayerId={c.playerId} sport={sport}>
+                {c.playerName}
+              </PlayerLink>
+            )}
             {c.position ? ` (${c.position})` : ''}
           </span>
           <span className="sl-contribution-team muted small">
@@ -137,6 +140,12 @@ export default function SuperlativeStandings({ s, title, hue, leagueId, sport, f
   /** Spec 058: one team's own player rows, in payload order (the backend's ranking), for its expandable Teams row. */
   function teamContributions(rosterId: number) {
     return s.playerContributions.filter((c) => c.team.rosterId === rosterId)
+  }
+
+  /** Spec 080 (FLEECED): trades left out of a holder's balance, with why. Only holders carry the detail row. */
+  function notCountedFor(rosterId: number) {
+    if (s.kind !== 'FLEECED') return []
+    return s.detail.flatMap((d) => (d.type === 'TRADE_BALANCE' && d.rosterId === rosterId ? d.notCounted : []))
   }
 
   function teamRowBody(r: SuperlativeStanding) {
@@ -168,8 +177,8 @@ export default function SuperlativeStandings({ s, title, hue, leagueId, sport, f
   function teamRow(r: SuperlativeStanding) {
     const rowClass = `sl-standing${r.rank === 1 ? ' sl-standing-top' : ''}${r.hasValue ? '' : ' sl-standing-missing'}`
     const own = teamContributions(r.team.rosterId)
-    // A team with no player rows behind its figure has nothing to open, so it stays a plain row.
-    if (own.length === 0) {
+    // A team with nothing behind its figure (no player rows, no left-out trades) has nothing to open.
+    if (own.length === 0 && notCountedFor(r.team.rosterId).length === 0) {
       return (
         <li className={rowClass} key={r.team.rosterId}>
           {teamRowBody(r)}
@@ -196,14 +205,23 @@ export default function SuperlativeStandings({ s, title, hue, leagueId, sport, f
                 <span className="sl-standing-who">
                   {/* Inline, not the flex .sl-standing-name: a wrapped long name must keep "(SG)" beside it. */}
                   <span className="sl-team-player-name">
-                    <PlayerLink sleeperLeagueId={leagueId} sleeperPlayerId={c.playerId} sport={sport}>
-                      {c.playerName}
-                    </PlayerLink>
+                    {c.playerId == null ? c.playerName : (
+                      <PlayerLink sleeperLeagueId={leagueId} sleeperPlayerId={c.playerId} sport={sport}>
+                        {c.playerName}
+                      </PlayerLink>
+                    )}
                     {c.position ? ` (${c.position})` : ''}
                   </span>
                   {c.note && <span className="muted small">{c.note}</span>}
                 </span>
                 <span className="sl-standing-figure">{contributionFigure(c.value)}</span>
+              </li>
+            ))}
+            {notCountedFor(r.team.rosterId).map((n) => (
+              <li className="sl-team-player" key={`nc:${n.txId}`}>
+                <span className="sl-standing-who">
+                  <span className="muted small">{`Not counted (week ${n.week}): ${n.why}`}</span>
+                </span>
               </li>
             ))}
           </ul>

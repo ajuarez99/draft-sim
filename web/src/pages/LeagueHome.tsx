@@ -47,6 +47,7 @@ import { cachedDrafts } from '../railLeague'
 import { ordinal } from '../rankOrder'
 import { buildHeadline, computeWeeklyStory, leagueVoteHero } from './PowerRankings'
 import { TITLES } from '../awardTitles'
+import { signedNetPoints } from '../lib/netPoints'
 
 export type { Block } from '../useBlock'
 
@@ -136,9 +137,24 @@ function unitLabel(unit: string | null): string {
       return 'adds'
     case 'PERCENT':
       return '% of pickups trending'
+    // Spec 080. STREAK, SPREAD_PCT and FLEECED print through awardFigure, which needs the value too.
+    case 'SLOTS':
+      return 'dead slots'
     default:
       return ''
   }
+}
+
+/**
+ * The headline figure under the winner's name. The spec 080 units say more than a bare number can (a streak
+ * counts games, a spread is a percentage of the league average, a trade balance is signed), so they read the
+ * same words as the Awards page's own figure.
+ */
+function awardFigure(kind: string, unit: string | null, value: number): string {
+  if (kind === 'FLEECED') return `${signedNetPoints(value)} on trades`
+  if (unit === 'STREAK') return `${value} ${value === 1 ? 'game' : 'games'} straight`
+  if (unit === 'SPREAD_PCT') return `±${value.toFixed(1)}% week to week, vs. the league average`
+  return `${Math.round(value * 100) / 100}${unit === 'PERCENT' ? '' : ' '}${unitLabel(unit)}`
 }
 
 function powerHeadline(data: PowerRankings): string | null {
@@ -778,7 +794,7 @@ function AwardBlock({
               {top.value != null && (
                 <span className="muted">
                   {' '}
-                  · {Math.round(top.value * 100) / 100}{top.unit === 'PERCENT' ? '' : ' '}{unitLabel(top.unit)}
+                  · {awardFigure(top.kind, top.unit, top.value)}
                 </span>
               )}
             </p>

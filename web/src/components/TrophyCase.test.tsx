@@ -247,6 +247,27 @@ describe('past award winners (US4)', () => {
     expect(screen.queryByText('no trending history for this season')).not.toBeInTheDocument()
   })
 
+  it('hides an unavailable Empty Seat and Fleeced, shows them when available (spec 080 F18)', async () => {
+    const mk = (kind: Superlative['kind'], available: boolean) => award({
+      kind, available, reason: available ? null : 'not loaded yet', value: available ? 3 : null,
+      unit: kind === 'FLEECED' ? 'POINTS' : 'SLOTS', detail: [],
+    })
+    fetchSuperlatives.mockResolvedValue(response({ superlatives: [award(), mk('EMPTY_SEAT', false), mk('FLEECED', false)] }))
+    await open()
+    expect(await screen.findByText('Highest week')).toBeInTheDocument()
+    expect(screen.queryByText('Empty Seat')).not.toBeInTheDocument()
+    expect(screen.queryByText('Fleeced')).not.toBeInTheDocument()
+    expect(screen.queryByText('not loaded yet')).not.toBeInTheDocument()
+  })
+
+  it('shows an available Empty Seat and Fleeced in a past season', async () => {
+    const mk = (kind: Superlative['kind']) => award({ kind, unit: kind === 'FLEECED' ? 'POINTS' : 'SLOTS', value: 3, detail: [] })
+    fetchSuperlatives.mockResolvedValue(response({ superlatives: [mk('EMPTY_SEAT'), mk('FLEECED')] }))
+    await open()
+    expect(await screen.findByText('Empty Seat')).toBeInTheDocument()
+    expect(screen.getByText('Fleeced')).toBeInTheDocument()
+  })
+
   it('shows an available Trending Tony in a past season', async () => {
     fetchSuperlatives.mockResolvedValue(response({ superlatives: [award({
       kind: 'TRENDING_TONY', unit: 'PERCENT', value: 3, detail: [],

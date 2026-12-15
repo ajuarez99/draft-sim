@@ -59,6 +59,10 @@ public class SeasonSuperlativesService {
     private final LeagueConductRepository conduct;
     private final SportTrendingRepository sportTrending;
     private final WeekScoreResolver scoreResolver;
+    private final ScoredWeeks scoredWeeksOf;
+    private final SportWeekStatsRepository sportWeekStats;
+    private final TradeVerdictService tradeVerdicts;
+    private final PlatformPlayerLinkRepository playerLinks;
     private final SportScheduleRepository schedules;
 
     public SeasonSuperlativesService(LeagueRepository leagues, LeagueSeasonResolver seasons,
@@ -70,7 +74,9 @@ public class SeasonSuperlativesService {
                                      PlayerAbsenceRepository absences, PlayerGameRepository games,
                                      GameScoringService gameScoring, StatusCaptureRepository statusCaptures,
                                      LeagueConductRepository conduct, SportTrendingRepository sportTrending,
-                                     WeekScoreResolver scoreResolver, SportScheduleRepository schedules) {
+                                     WeekScoreResolver scoreResolver, ScoredWeeks scoredWeeksOf,
+                                     SportWeekStatsRepository sportWeekStats, TradeVerdictService tradeVerdicts,
+                                     PlatformPlayerLinkRepository playerLinks, SportScheduleRepository schedules) {
         this.leagues = leagues;
         this.seasons = seasons;
         this.weekPoints = weekPoints;
@@ -90,6 +96,10 @@ public class SeasonSuperlativesService {
         this.conduct = conduct;
         this.sportTrending = sportTrending;
         this.scoreResolver = scoreResolver;
+        this.scoredWeeksOf = scoredWeeksOf;
+        this.sportWeekStats = sportWeekStats;
+        this.tradeVerdicts = tradeVerdicts;
+        this.playerLinks = playerLinks;
         this.schedules = schedules;
     }
 
@@ -99,13 +109,15 @@ public class SeasonSuperlativesService {
         HIGHEST_WEEK, LOWEST_WEEK, BIGGEST_BLOWOUT, CLOSEST_GAME, CLOSE_WINS, CLOSE_LOSSES,
         LUCKIEST, UNLUCKIEST, MOST_BENCH_POINTS, WAIVER_WIRE_WARRIOR, JABARI_SMITH_JR, JOEL_EMBIID, UNETHICAL,
         /** Spec 051: appended LAST so every existing card keeps its place (order is display order). */
-        TRENDING_TONY
+        TRENDING_TONY,
+        /** Spec 080: appended after TRENDING_TONY so existing cards keep their place. */
+        HEATER, ICE_COLD, MR_CONSISTENT, BOOM_OR_BUST, EMPTY_SEAT, FLEECED
     }
 
     /** The six kinds FR-006 marks as "mostly noise" while the season window is early. */
     private static final Set<Kind> EARLY_ELIGIBLE = EnumSet.of(
             Kind.LUCKIEST, Kind.UNLUCKIEST, Kind.MOST_BENCH_POINTS,
-            Kind.WAIVER_WIRE_WARRIOR, Kind.JOEL_EMBIID, Kind.UNETHICAL);
+            Kind.WAIVER_WIRE_WARRIOR, Kind.JOEL_EMBIID, Kind.UNETHICAL, Kind.EMPTY_SEAT, Kind.FLEECED);
 
     /** {@code username} is the Sleeper display name, the secondary line under the team name; filled in once, in {@link #withUsernames}. */
     public record Holder(int rosterId, Long managerId, String teamName, String username, String avatarId) {}
@@ -115,7 +127,8 @@ public class SeasonSuperlativesService {
     /** One row of a superlative's supporting detail. Discriminated on the wire by a "type" field the controller adds. */
     public sealed interface DetailRow
             permits WeekScoreDetail, GameDetail, LuckDetail, BenchTotalDetail, PickupDetail, AbsenceDetail,
-            ConductDetail, AddDetail, TrendingPickupDetail {}
+            ConductDetail, AddDetail, TrendingPickupDetail, StreakDetail, SpreadDetail, DeadSlotTotalDetail,
+            TradeBalanceDetail {}
 
     public record WeekScoreDetail(int week, int rosterId, double points) implements DetailRow {}
 
@@ -161,6 +174,25 @@ public class SeasonSuperlativesService {
      */
     public record AddDetail(String playerId, int week, int rosterId, String teamName, String avatarId,
                             String addType, Integer faabBid) implements DetailRow {}
+
+    /** Spec 080 HEATER / ICE_COLD: one run of consecutive wins or losses (a tie ends a run). runType is WIN or LOSS. */
+    public record StreakDetail(int rosterId, String runType, int length, int fromWeek, int throughWeek,
+                               boolean active, boolean throughWeekFinal) implements DetailRow {}
+
+    /** Spec 080 MR_CONSISTENT / BOOM_OR_BUST: cvPct is week-normalised, rawCvPct is the unadjusted figure. */
+    public record SpreadDetail(int rosterId, int weeks, double mean, double sd, double cvPct,
+                               double rawCvPct) implements DetailRow {}
+
+    /** Spec 080 EMPTY_SEAT: byReason keys are EMPTY, DID_NOT_PLAY, NO_GAME. */
+    public record DeadSlotTotalDetail(int rosterId, int slots, int weeksWithDeadSlot, Map<String, Integer> byReason,
+                                      int unjudged) implements DetailRow {}
+
+    /** Spec 080 FLEECED: a trade that could not be counted, and why. */
+    public record NotCountedTrade(String txId, int week, String why) {}
+
+    /** Spec 080 FLEECED: net trade balance for one roster. */
+    public record TradeBalanceDetail(int rosterId, double balance, int tradesCounted,
+                                     List<NotCountedTrade> notCounted) implements DetailRow {}
 
     /**
      * One trending pickup behind the TRENDING_TONY award (spec 051). {@code position} is nullable (an
@@ -364,6 +396,12 @@ public class SeasonSuperlativesService {
                         w.playersPointsJson(), w.startersJson()))
                 .toList();
 
+        // Spec 080 (CR-01/CR-02): "stored" is not "final". The awards that read a week's shape, or the absence
+        // of a row, use only weeks that are final for the league. The stored-but-not-final weeks are named.
+        ScoredWeeks.Snapshot weekSnapshot = scoredWeeksOf.of(league.id());
+        Set<Integer> finalWindowWeeks = scoredWeeksFinal.stream().filter(weekSnapshot::isFinal)
+                .collect(Collectors.toCollection(TreeSet::new));
+
         List<LeagueMatchupRepository.PairedGame> games =
                 matchups.pairedWithScores(List.of(league.id()), bound).stream()
                         .filter(g -> scoredWeeksFinal.contains(g.week()))
@@ -428,10 +466,54 @@ public class SeasonSuperlativesService {
         built.put(Kind.TRENDING_TONY, trendingTonySuperlative(sportTrending, league, txRows, throughWeek,
                 playersBySleeperId, rosterIds, nameByRoster, avatarByRoster, managerByRoster));
 
-        built.put(Kind.JOEL_EMBIID, absenceSuperlative(league, sleeperLeagueId, rules, scoredWeeksFinal, parsedWeeks,
-                playersBySleeperId, early, rosterIds, nameByRoster, avatarByRoster, managerByRoster));
+        // Spec 080 T015: one load of the game and absence rows, for every player on a roster (JOEL_EMBIID's
+        // allPlayerIds) plus every starter slot (EMPTY_SEAT). Embiid cuts it back to its own ids.
+        List<DeadSlots.Lineup> lineups = new ArrayList<>();
+        Set<String> starterIds = new HashSet<>();
+        for (RosterWeekPointsRepository.WeekBreakdown w : leagueBreakdowns) {
+            if (!rosterIds.contains(w.rosterId())) continue;
+            DeadSlots.Lineup l = DeadSlots.parse(w.week(), w.rosterId(), w.startersJson());
+            lineups.add(l);
+            if (l.hasStoredLineup()) {
+                for (String slot : l.slots()) if (slot != null && !slot.isBlank() && !slot.equals("0")) starterIds.add(slot);
+            }
+        }
+        Set<String> allPlayerIds = new HashSet<>();
+        for (ParsedWeek w : parsedWeeks) allPlayerIds.addAll(w.playersPoints().keySet());
+        Set<String> loadIds = new HashSet<>(allPlayerIds);
+        loadIds.addAll(starterIds);
+        List<PlayerGameRepository.Row> loadedGameRows = this.games.forPlayers(league.sport(), league.season(), loadIds);
+        List<PlayerAbsenceRepository.Row> loadedAbsenceRows = absences.forPlayers(league.sport(), league.season(), loadIds);
+
+        built.put(Kind.JOEL_EMBIID, absenceSuperlative(league, scoredWeeksFinal, parsedWeeks,
+                playersBySleeperId, early, rosterIds, nameByRoster, avatarByRoster, managerByRoster,
+                loadedGameRows, loadedAbsenceRows));
         built.put(Kind.UNETHICAL, unethicalSuperlative(league, parsedWeeks, playersBySleeperId, early, rosterIds,
                 nameByRoster, avatarByRoster, managerByRoster));
+
+        // ---- Spec 080: six more awards, built by NewSeasonAwards from the rows already loaded above.
+        NewSeasonAwards.Teams teams = new NewSeasonAwards.Teams(rosterIds, nameByRoster, avatarByRoster, managerByRoster);
+        List<Integer> scoredWeekList = scoredWeeksFinal.stream().sorted().toList();
+        // A run that reaches a regular-season week that isn't final yet is still provisional (CR-05).
+        boolean throughWeekFinal = weekSnapshot.isFinal(throughWeek);
+        boolean seasonOpen = seasonOpen(regularSeasonEnd, throughWeek, league.complete(), throughWeekFinal);
+        // Win/loss comes from the override-resolved scores, the same ones the official record is checked
+        // against (CR-03), not the feed's.
+        List<LeagueMatchupRepository.PairedGame> resolvedGames = games.stream()
+                .map(g -> resolvedGame(g, league.id(), resolvedScores)).toList();
+        built.put(Kind.HEATER, NewSeasonAwards.streak(Kind.HEATER, Streaks.Type.WIN, resolvedGames, scoredWeekList,
+                seasonOpen, throughWeekFinal, throughWeek, pairingCoverage, teams));
+        built.put(Kind.ICE_COLD, NewSeasonAwards.streak(Kind.ICE_COLD, Streaks.Type.LOSS, resolvedGames, scoredWeekList,
+                seasonOpen, throughWeekFinal, throughWeek, pairingCoverage, teams));
+        built.put(Kind.MR_CONSISTENT, NewSeasonAwards.spread(Kind.MR_CONSISTENT, true, resolvedBreakdowns,
+                finalWindowWeeks, teams));
+        built.put(Kind.BOOM_OR_BUST, NewSeasonAwards.spread(Kind.BOOM_OR_BUST, false, resolvedBreakdowns,
+                finalWindowWeeks, teams));
+        built.put(Kind.EMPTY_SEAT, emptySeatSuperlative(league, scoredWeeksFinal, finalWindowWeeks, allPlayerIds,
+                lineups, loadedGameRows, loadedAbsenceRows, playersBySleeperId, early, teams));
+        built.put(Kind.FLEECED, fleecedSuperlative(league, txRows, leagueBreakdowns, parsedWeeks,
+                playersBySleeperId, managerByRoster, regularSeasonEnd, early, finalWindowWeeks.size(),
+                resolvedScores, teams));
 
         Map<Integer, String> usernameByRoster = new HashMap<>();
         for (RosterSeasonRepository.StandingRow s : rosterSeasons.forLeague(league.id())) {
@@ -1180,12 +1262,31 @@ public class SeasonSuperlativesService {
      * regularity and cost all come from stored {@code players_points},
      * {@code starters} and {@code player_absence}/{@code player_game} rows.
      */
-    private Superlative absenceSuperlative(LeagueRepository.LeagueRow league, String sleeperLeagueId,
-                                           SportRules rules, Set<Integer> scoredWeeksFinal,
+    private Superlative absenceSuperlative(LeagueRepository.LeagueRow league, Set<Integer> scoredWeeksFinal,
                                            List<ParsedWeek> parsedWeeks, Map<String, Player> playersBySleeperId,
                                            boolean early, Set<Integer> rosterIds, Map<Integer, String> nameByRoster,
-                                           Map<Integer, String> avatarByRoster, Map<Integer, Long> managerByRoster) {
-        Sport sport = league.sport();
+                                           Map<Integer, String> avatarByRoster, Map<Integer, Long> managerByRoster,
+                                           List<PlayerGameRepository.Row> loadedGameRows,
+                                           List<PlayerAbsenceRepository.Row> loadedAbsenceRows) {
+        return absenceFromRows(leagues.scoringOf(league.id()), gameScoring, scoredWeeksFinal, parsedWeeks,
+                playersBySleeperId, early, rosterIds, nameByRoster, avatarByRoster, managerByRoster,
+                loadedGameRows, loadedAbsenceRows);
+    }
+
+    /**
+     * The body of {@link #absenceSuperlative}, with every load handed in (spec 080 T015): the game and absence
+     * rows are loaded once for {@code allPlayerIds ∪ starterIds} so EMPTY_SEAT can share them. They are cut back
+     * to JOEL_EMBIID's own {@code allPlayerIds} (the {@code players_points} keys) first, so its never-walked
+     * count, its unavailable gate and its costs are exactly what its own load produced (plan-review F14).
+     * Package-private so a test can pin that without Postgres.
+     */
+    static Superlative absenceFromRows(Map<String, Double> scoring, GameScoringService gameScoring,
+                                       Set<Integer> scoredWeeksFinal, List<ParsedWeek> parsedWeeks,
+                                       Map<String, Player> playersBySleeperId, boolean early,
+                                       Set<Integer> rosterIds, Map<Integer, String> nameByRoster,
+                                       Map<Integer, String> avatarByRoster, Map<Integer, Long> managerByRoster,
+                                       List<PlayerGameRepository.Row> loadedGameRows,
+                                       List<PlayerAbsenceRepository.Row> loadedAbsenceRows) {
 
         // Membership per (roster, player): rosteredWeeks are the weeks he is a
         // key in that roster's players_points; startedWeeks are the subset of
@@ -1227,8 +1328,10 @@ public class SeasonSuperlativesService {
         // "Walked" now means: this league's own rostered player has at least
         // one player_game OR player_absence row for the season (whichever
         // basis) -- a player nobody ever asked Sleeper about has neither.
-        List<PlayerGameRepository.Row> gameRows = games.forPlayers(sport, league.season(), allPlayerIds);
-        List<PlayerAbsenceRepository.Row> allAbsenceRows = absences.forPlayers(sport, league.season(), allPlayerIds);
+        List<PlayerGameRepository.Row> gameRows = loadedGameRows.stream()
+                .filter(r -> allPlayerIds.contains(r.sleeperPlayerId())).toList();
+        List<PlayerAbsenceRepository.Row> allAbsenceRows = loadedAbsenceRows.stream()
+                .filter(r -> allPlayerIds.contains(r.playerId())).toList();
         Set<String> neverWalked = neverWalked(allPlayerIds,
                 gameRows.stream().map(PlayerGameRepository.Row::sleeperPlayerId).collect(Collectors.toSet()),
                 allAbsenceRows.stream().map(PlayerAbsenceRepository.Row::playerId).collect(Collectors.toSet()));
@@ -1245,7 +1348,6 @@ public class SeasonSuperlativesService {
         // same filtered rows) replaces the season-wide playedAtLeastOneGame
         // set, so AbsenceCost.isRegularContributor's denominator is only the
         // weeks he actually had a chance to play, not every rostered week.
-        Map<String, Double> scoring = leagues.scoringOf(league.id());
         BoundedPlayerGames bounded = boundedPlayerGames(gameRows, scoredWeeksFinal, scoring, gameScoring);
         Map<String, Double> pointsPerGame = bounded.pointsPerGame();
         Map<String, Set<Integer>> playedWeeksByPlayer = bounded.playedWeeksByPlayer();
@@ -1704,6 +1806,125 @@ public class SeasonSuperlativesService {
                         managerByRoster));
     }
 
+    // ---------------------------------------------------------------- spec 080 wiring
+
+    /**
+     * EMPTY_SEAT (spec 080): gathers the rows, {@link DeadSlots#judge} decides. Unavailable exactly when
+     * JOEL_EMBIID's own "never walked == all" gate holds (F14), or when no scored week stored a lineup (F12).
+     */
+    private Superlative emptySeatSuperlative(LeagueRepository.LeagueRow league, Set<Integer> storedWeeks,
+                                             Set<Integer> leagueFinalWeeks,
+                                             Set<String> allPlayerIds, List<DeadSlots.Lineup> storedLineups,
+                                             List<PlayerGameRepository.Row> gameRows,
+                                             List<PlayerAbsenceRepository.Row> absenceRows,
+                                             Map<String, Player> playersBySleeperId, boolean early,
+                                             NewSeasonAwards.Teams teams) {
+        // CR-01: a week counts only when it is final for the league AND its per-game rows are final.
+        // Otherwise a starter whose game hasn't been played or ingested yet reads as "had no game".
+        List<SportWeekStatsRepository.Row> statRows = sportWeekStats.forSeason(league.sport(), league.season());
+        Set<Integer> statsFinalWeeks = new HashSet<>();
+        for (SportWeekStatsRepository.Row r : statRows) if (r.fin()) statsFinalWeeks.add(r.week());
+        EmptySeatWeeks judgedWeeks = emptySeatWeeks(storedWeeks, leagueFinalWeeks, statsFinalWeeks);
+        Set<Integer> scoredWeeks = judgedWeeks.judged();
+        List<DeadSlots.Lineup> lineups = storedLineups.stream().filter(l -> scoredWeeks.contains(l.week())).toList();
+
+        Set<String> walked = new HashSet<>();
+        Set<String> gamePlayers = new HashSet<>();
+        Map<String, Set<Integer>> playedWeeks = new HashMap<>();
+        for (PlayerGameRepository.Row r : gameRows) {
+            walked.add(r.sleeperPlayerId());
+            gamePlayers.add(r.sleeperPlayerId());
+            if (scoredWeeks.contains(r.week())) {
+                playedWeeks.computeIfAbsent(r.sleeperPlayerId(), k -> new HashSet<>()).add(r.week());
+            }
+        }
+        Map<String, Map<Integer, String>> basis = new HashMap<>();
+        Set<String> absencePlayers = new HashSet<>();
+        for (PlayerAbsenceRepository.Row r : absenceRows) {
+            walked.add(r.playerId());
+            absencePlayers.add(r.playerId());
+            if (!scoredWeeks.contains(r.week())) continue;
+            // A week with two absence rows keeps a conclusive basis over UNCLASSIFIED.
+            basis.computeIfAbsent(r.playerId(), k -> new HashMap<>())
+                    .merge(r.week(), r.basis(), (a, b) -> "UNCLASSIFIED".equals(a) ? b : a);
+        }
+        Set<String> ownNeverWalked = neverWalked(allPlayerIds, gamePlayers, absencePlayers);
+        if (!allPlayerIds.isEmpty() && ownNeverWalked.size() == allPlayerIds.size()) {
+            return unavailable(Kind.EMPTY_SEAT, "Game-by-game records for this season haven't loaded yet.");
+        }
+        if (lineups.stream().noneMatch(DeadSlots.Lineup::hasStoredLineup)) {
+            return unavailable(Kind.EMPTY_SEAT, "Lineups aren't stored for this league.");
+        }
+        DeadSlots.Result res = DeadSlots.judge(lineups, playedWeeks, basis, walked, statsFinalWeeks);
+        return NewSeasonAwards.emptySeat(res, lineups, scoredWeeks.size(), judgedWeeks.excluded(), early,
+                playersBySleeperId, teams);
+    }
+
+    /**
+     * F9 plus CR-05: a run reaching the last scored week is "still going" while the regular season has weeks
+     * left, or while that last week is itself not final (its result is provisional and could end the run).
+     */
+    static boolean seasonOpen(Integer regularSeasonEnd, int throughWeek, boolean leagueComplete,
+                              boolean throughWeekFinal) {
+        boolean seasonHasWeeksLeft = regularSeasonEnd != null ? throughWeek < regularSeasonEnd : !leagueComplete;
+        return seasonHasWeeksLeft || !throughWeekFinal;
+    }
+
+    /** The weeks EMPTY_SEAT judges, and the stored weeks it leaves out as not final yet. */
+    record EmptySeatWeeks(Set<Integer> judged, List<Integer> excluded) {}
+
+    /**
+     * Pure (CR-01): of the stored regular-season weeks, judge only those final for the league and whose
+     * per-game rows are final; the rest are excluded, ascending.
+     */
+    static EmptySeatWeeks emptySeatWeeks(Set<Integer> storedWeeks, Set<Integer> leagueFinalWeeks,
+                                         Set<Integer> statsFinalWeeks) {
+        Set<Integer> judged = new TreeSet<>();
+        List<Integer> excluded = new ArrayList<>();
+        for (int w : new TreeSet<>(storedWeeks)) {
+            if (leagueFinalWeeks.contains(w) && statsFinalWeeks.contains(w)) judged.add(w);
+            else excluded.add(w);
+        }
+        return new EmptySeatWeeks(judged, excluded);
+    }
+
+    /** A paired game with each side's points replaced by the override-resolved score (CR-03). */
+    static LeagueMatchupRepository.PairedGame resolvedGame(LeagueMatchupRepository.PairedGame g, long leagueId,
+                                                           WeekScoreResolver.Resolution resolved) {
+        return new LeagueMatchupRepository.PairedGame(g.season(), g.week(),
+                g.aRosterId(), g.aManagerId(), g.aManager(), g.aAvatarId(),
+                resolved.points(leagueId, g.week(), g.aRosterId(), g.aPoints()),
+                g.bRosterId(), g.bManagerId(), g.bManager(), g.bAvatarId(),
+                resolved.points(leagueId, g.week(), g.bRosterId(), g.bPoints()));
+    }
+
+    /** FLEECED (spec 080): {@link TradeVerdictService#evaluate} loads, {@link TradeBalance#compute} decides. */
+    private Superlative fleecedSuperlative(LeagueRepository.LeagueRow league,
+                                           List<LeagueTransactionRepository.Row> txRows,
+                                           List<RosterWeekPointsRepository.WeekBreakdown> leagueBreakdowns,
+                                           List<ParsedWeek> parsedWeeks, Map<String, Player> playersBySleeperId,
+                                           Map<Integer, Long> managerByRoster, Integer regularSeasonEnd,
+                                           boolean early, int weeksScored, WeekScoreResolver.Resolution resolved,
+                                           NewSeasonAwards.Teams teams) {
+        if (txRows.isEmpty()) {
+            return unavailable(Kind.FLEECED, "Transactions for this league haven't loaded yet.");
+        }
+        if (parsedWeeks.stream().noneMatch(w -> !w.playersPoints().isEmpty())) {
+            return unavailable(Kind.FLEECED, "Per-player scores for this league haven't loaded yet.");
+        }
+        TradeVerdictService.Evaluation ev =
+                tradeVerdicts.evaluate(league, txRows, leagueBreakdowns, playersBySleeperId, managerByRoster);
+        TradeBalance.Result res = TradeBalance.compute(ev.trades(), regularSeasonEnd);
+        Map<String, String> externalNames = ExternalPlayerNames.names(
+                ExternalPlayerNames.espnLinks(txRows, playerLinks, league.sport().code()));
+        Set<Integer> correctedWeeks = new TreeSet<>();
+        for (int w : res.countedWeeks()) {
+            if (resolved.source(league.id(), w) != WeekScoreResolver.Source.FEED) correctedWeeks.add(w);
+        }
+        return NewSeasonAwards.fleeced(ev, res, playersBySleeperId, externalNames, early, weeksScored,
+                correctedWeeks, teams);
+    }
+
     // ------------------------------------------------- full standings (spec 010)
 
     /*
@@ -1940,7 +2161,7 @@ public class SeasonSuperlativesService {
         }
         rows.sort(Comparator.<RawContribution>comparingDouble(r -> round2(r.value())).reversed()
                 .thenComparing(RawContribution::playerName, String.CASE_INSENSITIVE_ORDER)
-                .thenComparing(RawContribution::playerId)
+                .thenComparing(RawContribution::playerId, Comparator.nullsLast(Comparator.<String>naturalOrder()))
                 .thenComparingInt(r -> r.team().rosterId()));
         List<PlayerContribution> out = new ArrayList<>();
         int rank = 0;
@@ -1955,12 +2176,12 @@ public class SeasonSuperlativesService {
         return out;
     }
 
-    private static String playerName(Map<String, Player> playersBySleeperId, String playerId) {
+    static String playerName(Map<String, Player> playersBySleeperId, String playerId) {
         Player p = playersBySleeperId.get(playerId);
         return p == null ? "Unknown player" : p.name();
     }
 
-    private static String playerPosition(Map<String, Player> playersBySleeperId, String playerId) {
+    static String playerPosition(Map<String, Player> playersBySleeperId, String playerId) {
         Player p = playersBySleeperId.get(playerId);
         return p == null ? null : p.primary().name();
     }
@@ -2071,7 +2292,7 @@ public class SeasonSuperlativesService {
      * this record serves the three helpers (waiver, absence, unethical) that
      * only ever needed the parsed map, and used to each parse it separately.
      */
-    private record ParsedWeek(int week, int rosterId, Map<String, Double> playersPoints, Set<String> starters) {}
+    record ParsedWeek(int week, int rosterId, Map<String, Double> playersPoints, Set<String> starters) {}
 
     /**
      * Behaviour-preserving versus each superlative's own former copy of this
@@ -2081,7 +2302,7 @@ public class SeasonSuperlativesService {
      * (absence/unethical did, via {@code continue}) gets the same effect for
      * free, since iterating an empty map's keys contributes nothing.
      */
-    private static List<ParsedWeek> parseWeeks(List<RosterWeekPointsRepository.WeekBreakdown> breakdowns) {
+    static List<ParsedWeek> parseWeeks(List<RosterWeekPointsRepository.WeekBreakdown> breakdowns) {
         List<ParsedWeek> out = new ArrayList<>();
         for (RosterWeekPointsRepository.WeekBreakdown w : breakdowns) {
             Map<String, Double> points = new HashMap<>();
@@ -2116,7 +2337,7 @@ public class SeasonSuperlativesService {
         return Math.round(d * 100.0) / 100.0;
     }
 
-    private static Holder holder(int rosterId, Map<Integer, String> nameByRoster, Map<Integer, String> avatarByRoster,
+    static Holder holder(int rosterId, Map<Integer, String> nameByRoster, Map<Integer, String> avatarByRoster,
                                  Map<Integer, Long> managerByRoster) {
         return new Holder(rosterId, managerByRoster.get(rosterId),
                 nameByRoster.getOrDefault(rosterId, "Roster " + rosterId), null, avatarByRoster.get(rosterId));

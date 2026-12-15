@@ -1,5 +1,7 @@
 /** Display titles for each superlative kind. Shared by the Superlatives page, Home and the trophy case. */
-export const TITLES: Record<string, { title: string; subtitle?: string; note?: string }> = {
+import type { SuperlativeKind } from './api'
+
+export const TITLES: Record<SuperlativeKind, { title: string; subtitle?: string; note?: string }> = {
   HIGHEST_WEEK: { title: 'Highest week' },
   LOWEST_WEEK: { title: 'Lowest week' },
   BIGGEST_BLOWOUT: { title: 'Biggest blowout' },
@@ -22,4 +24,11 @@ export const TITLES: Record<string, { title: string; subtitle?: string; note?: s
   UNETHICAL: { title: 'The Unethical Award' },
   // Spec 051: pickups judged against Sleeper's platform-wide trending list at the time they were made.
   TRENDING_TONY: { title: 'The Trending Tony' },
+  // Spec 080. Each note says what counts (FR-011).
+  HEATER: { title: 'Heater', note: 'Longest run of consecutive wins. A tie ends a run.' },
+  ICE_COLD: { title: 'Ice Cold', note: 'Longest run of consecutive losses. A tie ends a run.' },
+  MR_CONSISTENT: { title: 'Mr. Consistent', note: "Steadiest scorer: how much a team's weekly score moves around, measured against the league's average each week. Smaller is steadier. Needs 4 final weeks (hand-set)." },
+  BOOM_OR_BUST: { title: 'Boom or Bust', note: "Wildest scorer: how much a team's weekly score moves around, measured against the league's average each week. Bigger is wilder. Needs 4 final weeks (hand-set)." },
+  EMPTY_SEAT: { title: 'Empty Seat', note: "Starting slots left empty, or held by a player who didn't play or had no game that week. A starter who played and scored 0 doesn't count. Nobody is named below 2 (hand-set). Finished weeks only." },
+  FLEECED: { title: 'Fleeced', note: "Points received minus points given up in trades: what the players you got scored for you, minus what the players you sent away scored for their new team. Most negative wins. FAAB and picks that haven't become a player count as zero. Completed regular-season weeks only." },
 }

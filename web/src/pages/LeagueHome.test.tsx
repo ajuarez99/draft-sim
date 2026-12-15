@@ -459,6 +459,21 @@ describe('League home', () => {
     expect(within(awardsBlock).getByText('The Trending Tony')).toBeInTheDocument()
   })
 
+  it.each([
+    ['HEATER', 'STREAK', 6, /6 games straight/],
+    ['ICE_COLD', 'STREAK', 1, /1 game straight/],
+    ['MR_CONSISTENT', 'SPREAD_PCT', 12.1, /±12\.1% week to week, vs\. the league average/],
+    ['EMPTY_SEAT', 'SLOTS', 3, /3 dead slots/],
+    ['FLEECED', 'POINTS', -84.2, /−84\.20 net points on trades/],
+  ])('words the new %s unit on the awards block (spec 080)', async (kind, unit, value, text) => {
+    const a = awards()
+    a.superlatives = [{ ...a.superlatives[0], kind, unit, value, early: false } as never]
+    arrange({ awards: () => Promise.resolve(a) })
+    renderHome()
+    const awardsBlock = await waitFor(() => section('Awards'))
+    await waitFor(() => expect(within(awardsBlock).getByText(text)).toBeInTheDocument())
+  })
+
   it('leaves the other blocks standing when one endpoint fails', async () => {
     arrange({ power: () => Promise.reject(new Error('boom')) })
     renderHome()

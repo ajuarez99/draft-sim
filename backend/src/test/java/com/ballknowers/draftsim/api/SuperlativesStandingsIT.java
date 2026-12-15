@@ -210,7 +210,8 @@ class SuperlativesStandingsIT {
     /** B2: the exact kinds the loop below must reach -- a kind dropping out fails this, not a loose count. */
     private static final Set<String> EXPECTED_CHECKED = Set.of(
             "HIGHEST_WEEK", "LOWEST_WEEK", "BIGGEST_BLOWOUT", "CLOSEST_GAME", "CLOSE_WINS", "CLOSE_LOSSES",
-            "LUCKIEST", "UNLUCKIEST", "MOST_BENCH_POINTS", "WAIVER_WIRE_WARRIOR", "JOEL_EMBIID", "UNETHICAL");
+            "LUCKIEST", "UNLUCKIEST", "MOST_BENCH_POINTS", "WAIVER_WIRE_WARRIOR", "JOEL_EMBIID", "UNETHICAL",
+            "HEATER", "ICE_COLD");
 
     @Test
     void everyAvailableKindWithHoldersCarriesAllFourRostersAndRankOneMatchesTheCard() {

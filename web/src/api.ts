@@ -2609,6 +2609,7 @@ export type SuperlativeKind =
   | 'HIGHEST_WEEK' | 'LOWEST_WEEK' | 'BIGGEST_BLOWOUT' | 'CLOSEST_GAME'
   | 'CLOSE_WINS' | 'CLOSE_LOSSES' | 'LUCKIEST' | 'UNLUCKIEST' | 'MOST_BENCH_POINTS'
   | 'WAIVER_WIRE_WARRIOR' | 'JABARI_SMITH_JR' | 'JOEL_EMBIID' | 'UNETHICAL' | 'TRENDING_TONY'
+  | 'HEATER' | 'ICE_COLD' | 'MR_CONSISTENT' | 'BOOM_OR_BUST' | 'EMPTY_SEAT' | 'FLEECED'
 
 export type SuperlativeHolder = {
   rosterId: number
@@ -2632,7 +2633,8 @@ export type SuperlativePlayerHolder = {
 /** Spec 040: one player's share of a team's award figure. Mirrors SeasonSuperlativesService.PlayerContribution. Payload order is the ranking; never re-sort. */
 export type SuperlativePlayerContribution = {
   rank: number
-  playerId: string
+  /** Null for a row that is not a player (e.g. a pick that never became one). */
+  playerId: string | null
   playerName: string
   position: string | null
   team: SuperlativeHolder
@@ -2780,6 +2782,45 @@ export type SuperlativeDetail =
       /** When the matched trending list was recorded (ISO instant). */
       snapshotAt: string
     }
+  | {
+      /** Spec 080 (HEATER / ICE_COLD): one run of consecutive wins or losses; a tie ends a run. Mirrors SeasonSuperlativesService.StreakDetail. */
+      type: 'STREAK'
+      rosterId: number
+      runType: 'WIN' | 'LOSS'
+      length: number
+      fromWeek: number
+      throughWeek: number
+      /** True when the run reaches the latest scored week and could still grow. */
+      active: boolean
+      throughWeekFinal: boolean
+    }
+  | {
+      /** Spec 080 (MR_CONSISTENT / BOOM_OR_BUST). Mirrors SeasonSuperlativesService.SpreadDetail. cvPct is week-normalised; rawCvPct is not. */
+      type: 'SPREAD'
+      rosterId: number
+      weeks: number
+      mean: number
+      sd: number
+      cvPct: number
+      rawCvPct: number
+    }
+  | {
+      /** Spec 080 (EMPTY_SEAT). Mirrors SeasonSuperlativesService.DeadSlotTotalDetail. byReason keys: EMPTY, DID_NOT_PLAY, NO_GAME. */
+      type: 'DEAD_SLOTS'
+      rosterId: number
+      slots: number
+      weeksWithDeadSlot: number
+      byReason: Record<string, number>
+      unjudged: number
+    }
+  | {
+      /** Spec 080 (FLEECED). Mirrors SeasonSuperlativesService.TradeBalanceDetail. */
+      type: 'TRADE_BALANCE'
+      rosterId: number
+      balance: number
+      tradesCounted: number
+      notCounted: { txId: string; week: number; why: string }[]
+    }
 
 /** Spec 051: how much of the season's pickups the Trending Tony could actually judge. `judged + notJudged === totalPickups`. */
 export type TrendingCoverage = {
@@ -2796,7 +2837,7 @@ export type Superlative = {
   reason?: string | null
   early: boolean
   value: number | null
-  unit: 'POINTS' | 'WINS' | 'GAMES' | 'ADDS' | 'PERCENT' | null
+  unit: 'POINTS' | 'WINS' | 'GAMES' | 'ADDS' | 'PERCENT' | 'STREAK' | 'SPREAD_PCT' | 'SLOTS' | null
   holders: SuperlativeHolder[]
   emptyReason?: string | null
   detail: SuperlativeDetail[]
