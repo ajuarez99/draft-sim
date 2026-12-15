@@ -165,7 +165,7 @@ describe('what a league is offered', () => {
     const { leagueSection, subTabLabels } = renderAtPath('/leagues/L_NFL/power', { drafts: [NFL] })
 
     await waitFor(() => expect(leagueSection()).not.toBeNull())
-    expect(subTabLabels()).toEqual(['Power rankings', 'Playoff odds', 'Team strength', 'Luck', 'Bench points', 'Awards'])
+    expect(subTabLabels()).toEqual(['Power rankings', 'Playoff odds', 'Team strength', 'Luck', 'Bench points', 'Trade lab', 'Awards'])
   })
 
   it('lists the Matchups pages for a football league, Weekly pot included', async () => {
@@ -216,7 +216,7 @@ describe('what a league is offered', () => {
     await waitFor(() => expect(leagueSection()).not.toBeNull())
     expect(tabLabels()).toEqual(['Home', 'Matchups', 'Season', 'Players', 'Draft', 'History'])
     // Roster management is offered to basketball too: nothing on it is a projection.
-    expect(subTabLabels()).toEqual(['Power rankings', 'Playoff odds', 'Team strength', 'Luck', 'Bench points', 'Awards'])
+    expect(subTabLabels()).toEqual(['Power rankings', 'Playoff odds', 'Team strength', 'Luck', 'Bench points', 'Trade lab', 'Awards'])
 
     const matchups = renderAtPath('/leagues/L_NBA/weekly-report', { drafts: [NBA] })
     await waitFor(() => expect(matchups.subTabLabels().length).toBeGreaterThan(0))

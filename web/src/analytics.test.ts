@@ -164,6 +164,7 @@ describe('routeTemplate', () => {
     ['/leagues/1122386008709910528/forecast', '/leagues/:league/forecast', 'Season forecast'],
     ['/leagues/1122386008709910528/weekly-report', '/leagues/:league/weekly-report', 'Weekly report'],
     ['/leagues/1122386008709910528/superlatives', '/leagues/:league/superlatives', 'Season superlatives'],
+    ['/leagues/1122386008709910528/trade-lab', '/leagues/:league/trade-lab', 'Trade lab'],
     ['/leagues/1122386008709910528/weekly-pot', '/leagues/:league/weekly-pot', 'Weekly pot'],
     ['/admin/digest', '/admin/digest', 'Admin digest'],
     ['/admin/usage', '/admin/usage', 'Admin usage'],

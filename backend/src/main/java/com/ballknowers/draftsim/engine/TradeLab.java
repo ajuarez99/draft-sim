@@ -1,0 +1,362 @@
+package com.ballknowers.draftsim.engine;
+
+import com.ballknowers.draftsim.engine.WaiverPickupAttribution.CompletedAdd;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.*;
+
+/**
+ * Trade lab (specs/081-trade-lab): for a hypothetical trade, what each player was credited on the team that
+ * held him in every final week, the roster-spot cost of a two-for-one, the net and a running total.
+ *
+ * <p>Pure and static, like {@link WaiverPickupAttribution} and {@link OwnershipTimeline}: no Spring, no
+ * Postgres, so every rule is tested with exact numbers. It reuses, rather than restates, two rules:
+ * {@link OwnershipTimeline#holdingOf} (who held a player in a week: the roster that started him, else every
+ * roster listing him) and {@link WaiverPickupAttribution#arrivalAsPickup} (what counts as a pickup).
+ *
+ * <p>Realized, stored credits only. No projection, and no re-picking of anyone's lineup.
+ */
+public final class TradeLab {
+
+    private TradeLab() {}
+
+    public enum Flag { BENCHED, OTHER_TEAM, FREE_AGENT, ALREADY_YOURS, ALREADY_THEIRS, DIDNT_PLAY, SAT_CREDITED_GAME, BYE }
+
+    public enum Direction { GAINED, TO_MAKE_UP, EVEN }
+
+    public enum Status { COUNTED, MISSING }
+
+    public enum LockData { AVAILABLE, NONE }
+
+    public enum ScoreSource { FEED, OFFICIAL, COMMISSIONER }
+
+    /**
+     * One roster's stored week. {@code points} empty means the stored {@code {}} (no answer for the week) and
+     * {@code starters} null means the starters list was never stored; either makes the week MISSING.
+     */
+    public record Breakdown(int week, int rosterId, double startersPoints, Map<String, Double> points,
+                            Set<String> starters) {
+        boolean usable() {
+            // An empty starters set is as unusable as an unstored one: every player would read BENCHED and
+            // no pickup would show, a quiet wrong answer rather than a missing week.
+            return points != null && !points.isEmpty() && starters != null && !starters.isEmpty();
+        }
+    }
+
+    /** A resolved non-feed team-week score (official or commissioner), for the mismatch note. */
+    public record OfficialScore(double points, ScoreSource source) {}
+
+    /** A provable lock on one holder's player in one week. */
+    public record LockInfo(LocalDate gameDate, double lastGamePoints) {}
+
+    public record LockKey(int week, int rosterId, String playerId) {}
+
+    /**
+     * @param weeks            the final regular-season weeks to consider, ascending
+     * @param allRosterIds     every roster in the league; a week is COUNTED only if all have a usable breakdown
+     * @param teamNames        roster id to team name
+     * @param adds             completed adds ({@link WaiverPickupAttribution#completedAdds})
+     * @param seasonOpensAt    null when no schedule is stored
+     * @param lockInLeague     whether lock markers apply at all
+     * @param lockWeeks        weeks the lock computation covers (empty unless it was MEASURED)
+     * @param lockReason       why lock data is absent when {@code lockInLeague} but a week is not covered
+     * @param locks            provable locks by (week, holder roster, player)
+     * @param gameFlags        basketball: DIDNT_PLAY / SAT_CREDITED_GAME apply
+     * @param gamesPlayed      player id to week to games played (basketball)
+     * @param weeksWithGames   weeks whose games are ingested (basketball); no DIDNT_PLAY outside them
+     * @param byeWeeks         player id to the weeks his team had no game (football)
+     * @param officialScores   week to roster to a non-feed score; absent means the feed is the answer
+     */
+    public record Inputs(List<Integer> weeks, List<Breakdown> breakdowns, Set<Integer> allRosterIds,
+                         Map<Integer, String> teamNames, int myRosterId, int partnerRosterId,
+                         List<String> give, List<String> get,
+                         List<CompletedAdd> adds, Instant seasonOpensAt,
+                         boolean lockInLeague, Set<Integer> lockWeeks, String lockReason,
+                         Map<LockKey, LockInfo> locks,
+                         boolean gameFlags, Map<String, Map<Integer, Integer>> gamesPlayed, Set<Integer> weeksWithGames,
+                         Map<String, Set<Integer>> byeWeeks,
+                         Map<Integer, Map<Integer, OfficialScore>> officialScores) {}
+
+    public record Cell(String playerId, double points, Double heldPoints, List<Flag> flags,
+                       Integer heldByRosterId, Integer gamesPlayed, LockInfo lock) {}
+
+    public record Pickup(String playerId, double points) {}
+
+    /** One team's feed and official total for a week, for the mismatch note. {@code officialTotal} null when the feed is the answer. */
+    public record TeamScore(int rosterId, double feedTotal, Double officialTotal, ScoreSource scoreSource) {}
+
+    /** Totals and running are null on a MISSING week. */
+    public record WeekRow(int week, Status status, String missingReason,
+                          List<Cell> give, List<Cell> get, List<Pickup> pickups, int missingPickups,
+                          int pickupsMade, int pickupsVisible,
+                          Double giveTotal, Double getTotal, Double net, Double running,
+                          LockData lockData, String lockDataReason,
+                          TeamScore mine, TeamScore partner, boolean scoreMismatch) {}
+
+    /**
+     * {@code throughWeek} is the last COUNTED week (0 when none). {@code total} and {@code direction} are null
+     * when no week was counted: there is nothing to compare, which is not the same as an even trade (CR-04).
+     * {@code getTotalCounted} is the get side's credited points over the counted weeks, the number
+     * {@code getPointsWhileNotStarted} is a part of (CR-02).
+     */
+    public record Result(int throughWeek, int weeksCounted, List<Integer> weeksSkipped, int spotsLost,
+                         List<WeekRow> weeks, Double total, Direction direction,
+                         double getTotalCounted, double getPointsWhileNotStarted, List<String> caveats) {}
+
+    public static final String CAVEAT_NO_RELINEUP = "Adds up credited points; does not re-pick your lineup.";
+    public static final String CAVEAT_SPOT_FREED = "The roster spot you'd free up is not valued.";
+    public static final String CAVEAT_PICKUPS_UNDERSTATE =
+            "Streamers you dropped before the week closed aren't in Sleeper's weekly breakdown, so the roster-spot cost usually understates the spot.";
+    public static final String CAVEAT_LOCKS =
+            "Only provable locks are marked; a lock on the week's last game looks the same as riding it out.";
+
+    public static Result evaluate(Inputs in) {
+        int spotsLost = Math.max(0, in.get().size() - in.give().size());
+        Map<Integer, Map<Integer, Breakdown>> byWeek = new HashMap<>();
+        for (Breakdown b : in.breakdowns()) byWeek.computeIfAbsent(b.week(), k -> new HashMap<>()).put(b.rosterId(), b);
+        Set<String> proposal = new HashSet<>(in.give());
+        proposal.addAll(in.get());
+
+        List<WeekRow> rows = new ArrayList<>();
+        List<Integer> skipped = new ArrayList<>();
+        double running = 0.0;
+        double notStarted = 0.0;
+        double getCounted = 0.0;
+        int counted = 0;
+        int through = 0;
+
+        for (int week : in.weeks()) {
+            Map<Integer, Breakdown> rosters = byWeek.getOrDefault(week, Map.of());
+            List<String> unusable = new ArrayList<>();
+            for (int rid : new TreeSet<>(in.allRosterIds())) {
+                Breakdown b = rosters.get(rid);
+                if (b == null || !b.usable()) unusable.add(in.teamNames().getOrDefault(rid, "Roster " + rid));
+            }
+            if (!unusable.isEmpty() || !rosters.containsKey(in.myRosterId()) || !rosters.containsKey(in.partnerRosterId())) {
+                skipped.add(week);
+                String reason = unusable.isEmpty() ? "No stored scores for this week."
+                        : "No stored scores for " + String.join(", ", unusable) + ".";
+                rows.add(missing(week, reason));
+                continue;
+            }
+
+            List<OwnershipTimeline.WeekRow> holdRows = new ArrayList<>();
+            for (Breakdown b : rosters.values()) {
+                holdRows.add(new OwnershipTimeline.WeekRow(week, b.rosterId(), b.points(), b.starters()));
+            }
+            holdRows.sort(Comparator.comparingInt(OwnershipTimeline.WeekRow::rosterId));
+
+            List<Cell> giveCells = new ArrayList<>();
+            double giveTotal = 0.0;
+            for (String p : in.give()) {
+                Cell c = cell(in, week, p, in.myRosterId(), holdRows, rosters);
+                giveCells.add(c);
+                giveTotal = round2(giveTotal + c.points());
+            }
+            List<Cell> getCells = new ArrayList<>();
+            double getTotal = 0.0;
+            for (String p : in.get()) {
+                Cell c = cell(in, week, p, in.partnerRosterId(), holdRows, rosters);
+                getCells.add(c);
+                getTotal = round2(getTotal + c.points());
+                if (c.flags().contains(Flag.BENCHED)) notStarted = round2(notStarted + c.points());
+            }
+
+            Breakdown mine = rosters.get(in.myRosterId());
+            List<Pickup> pickups = new ArrayList<>();
+            int missingPickups = 0;
+            // A get player already on my roster does not take a new spot that week, so that week's spot cost is
+            // the trade's minus those players (CR-09).
+            int weekSpots = Math.max(0, spotsLost - countFlagged(getCells, Flag.ALREADY_YOURS));
+            if (weekSpots > 0) {
+                List<Pickup> candidates = new ArrayList<>();
+                for (String s : mine.starters()) {
+                    if (proposal.contains(s)) continue;
+                    if (WaiverPickupAttribution.arrivalAsPickup(in.adds(), week, in.myRosterId(), s, in.seasonOpensAt()).isEmpty()) continue;
+                    candidates.add(new Pickup(s, round2(mine.points().getOrDefault(s, 0.0))));
+                }
+                candidates.sort(Comparator.comparingDouble(Pickup::points).thenComparing(Pickup::playerId));
+                for (int i = 0; i < Math.min(weekSpots, candidates.size()); i++) {
+                    pickups.add(candidates.get(i));
+                    giveTotal = round2(giveTotal + candidates.get(i).points());
+                }
+                missingPickups = weekSpots - pickups.size();
+            }
+
+            int made = 0;
+            int visible = 0;
+            for (CompletedAdd a : in.adds()) {
+                if (a.week() != week || a.rosterId() != in.myRosterId()) continue;
+                if (!"WAIVER".equals(a.type()) && !"FREE_AGENT".equals(a.type())) continue;
+                if (in.seasonOpensAt() != null && a.createdAt() != null && a.createdAt().isBefore(in.seasonOpensAt())) continue;
+                made++;
+                if (mine.points().containsKey(a.playerId())) visible++;
+            }
+
+            double net = round2(getTotal - giveTotal);
+            running = round2(running + net);
+            counted++;
+            through = Math.max(through, week);
+            getCounted = round2(getCounted + getTotal);
+
+            LockData lockData = in.lockInLeague() && in.lockWeeks().contains(week) ? LockData.AVAILABLE : LockData.NONE;
+            String lockReason = lockData == LockData.NONE && in.lockInLeague() ? in.lockReason() : null;
+
+            TeamScore mineScore = score(in, week, mine);
+            TeamScore partnerScore = score(in, week, rosters.get(in.partnerRosterId()));
+            boolean mismatch = mismatch(mineScore) || mismatch(partnerScore);
+
+            rows.add(new WeekRow(week, Status.COUNTED, null, giveCells, getCells, pickups, missingPickups,
+                    made, visible, giveTotal, getTotal, net, running, lockData, lockReason,
+                    mineScore, partnerScore, mismatch));
+        }
+
+        Double total = null;
+        Direction direction = null;
+        if (counted > 0) {
+            total = round2(running) + 0.0; // + 0.0 turns -0.0 into 0.0
+            direction = total > 0 ? Direction.GAINED : total < 0 ? Direction.TO_MAKE_UP : Direction.EVEN;
+        }
+
+        List<String> caveats = new ArrayList<>();
+        caveats.add(CAVEAT_NO_RELINEUP);
+        if (in.get().size() < in.give().size()) caveats.add(CAVEAT_SPOT_FREED);
+        if (spotsLost > 0) caveats.add(CAVEAT_PICKUPS_UNDERSTATE);
+        if (in.lockInLeague()) caveats.add(CAVEAT_LOCKS);
+
+        return new Result(through, counted, skipped, spotsLost, rows, total, direction, getCounted, notStarted, caveats);
+    }
+
+    private static int countFlagged(List<Cell> cells, Flag flag) {
+        int n = 0;
+        for (Cell c : cells) if (c.flags().contains(flag)) n++;
+        return n;
+    }
+
+    /**
+     * Weeks a player's team had no game, judged by the team he was on THAT week (CR-06).
+     *
+     * @param teamWhenPlayed week to the team he played for, from his own game rows (a week he played is never a bye)
+     * @param fixedTeam      a team code that is the player's team in every week (a D/ST id), else null
+     * @param playingWeeks   team to the weeks it has a game
+     * @param scheduleWeeks  weeks that exist in the stored schedule
+     * @param weeks          the weeks to judge
+     *
+     * <p>A week with no row takes the team of his nearest earlier and nearest later game; when those differ
+     * (he moved in between), or he has no rows at all, his team that week cannot be established and the week
+     * is not flagged, rather than guessed from where he is now.
+     */
+    public static Set<Integer> byeWeeksOf(NavigableMap<Integer, String> teamWhenPlayed, String fixedTeam,
+                                          Map<String, Set<Integer>> playingWeeks, Set<Integer> scheduleWeeks,
+                                          Collection<Integer> weeks) {
+        Set<Integer> byes = new TreeSet<>();
+        for (int w : weeks) {
+            if (!scheduleWeeks.contains(w) || teamWhenPlayed.containsKey(w)) continue;
+            String team = fixedTeam;
+            if (team == null) {
+                Map.Entry<Integer, String> before = teamWhenPlayed.lowerEntry(w);
+                Map.Entry<Integer, String> after = teamWhenPlayed.higherEntry(w);
+                if (before != null && after != null && !before.getValue().equals(after.getValue())) continue;
+                if (before != null) team = before.getValue();
+                else if (after != null) team = after.getValue();
+            }
+            if (team == null) continue;
+            Set<Integer> playing = playingWeeks.get(team);
+            if (playing != null && !playing.contains(w)) byes.add(w);
+        }
+        return byes;
+    }
+
+    /** The team a player was on when he faced {@code opponent} in one week's games, or null if none matches. */
+    public static String teamFacing(Collection<com.ballknowers.draftsim.ingest.SportSchedule.Game> gamesInWeek, String opponent) {
+        if (opponent == null) return null;
+        for (var g : gamesInWeek) {
+            if (opponent.equals(g.home()) && g.away() != null) return g.away();
+            if (opponent.equals(g.away()) && g.home() != null) return g.home();
+        }
+        return null;
+    }
+
+    private static WeekRow missing(int week, String reason) {
+        return new WeekRow(week, Status.MISSING, reason, List.of(), List.of(), List.of(), 0, 0, 0,
+                null, null, null, null, LockData.NONE, null, null, null, false);
+    }
+
+    private static boolean mismatch(TeamScore s) {
+        return s.officialTotal() != null && Math.abs(s.officialTotal() - s.feedTotal()) >= 0.01;
+    }
+
+    private static TeamScore score(Inputs in, int week, Breakdown b) {
+        OfficialScore o = in.officialScores().getOrDefault(week, Map.of()).get(b.rosterId());
+        if (o == null) return new TeamScore(b.rosterId(), round2(b.startersPoints()), null, ScoreSource.FEED);
+        return new TeamScore(b.rosterId(), round2(b.startersPoints()), round2(o.points()), o.source());
+    }
+
+    /** One proposal player in one week, against the roster that side of the trade belongs to. */
+    private static Cell cell(Inputs in, int week, String player, int sideRoster, List<OwnershipTimeline.WeekRow> holdRows,
+                             Map<Integer, Breakdown> rosters) {
+        OwnershipTimeline.Holding h = OwnershipTimeline.holdingOf(holdRows, player);
+        Integer holder = holderOf(h, in);
+        EnumSet<Flag> flags = EnumSet.noneOf(Flag.class);
+        if (holder == null) {
+            flags.add(Flag.FREE_AGENT);
+            return new Cell(player, 0.0, null, sorted(flags), null, null, null);
+        }
+        Breakdown hb = rosters.get(holder);
+        double credit = round2(hb.points().getOrDefault(player, 0.0));
+        double points = credit;
+        Double heldPoints = null;
+        Integer heldBy = null;
+        boolean isGive = sideRoster == in.myRosterId();
+        if (holder != sideRoster) {
+            heldBy = holder;
+            if (!isGive && holder == in.myRosterId()) {
+                flags.add(Flag.ALREADY_YOURS);
+                points = 0.0;
+                heldPoints = credit;
+            } else if (isGive && holder == in.partnerRosterId()) {
+                flags.add(Flag.ALREADY_THEIRS);
+                points = 0.0;
+                heldPoints = credit;
+            } else {
+                flags.add(Flag.OTHER_TEAM);
+            }
+        }
+        if (!hb.starters().contains(player)) flags.add(Flag.BENCHED);
+
+        Integer games = null;
+        if (credit == 0.0) {
+            if (in.gameFlags() && in.weeksWithGames().contains(week)) {
+                int g = in.gamesPlayed().getOrDefault(player, Map.of()).getOrDefault(week, 0);
+                if (g == 0) flags.add(Flag.DIDNT_PLAY);
+                else {
+                    flags.add(Flag.SAT_CREDITED_GAME);
+                    games = g;
+                }
+            }
+            if (in.byeWeeks().getOrDefault(player, Set.of()).contains(week)) flags.add(Flag.BYE);
+        }
+        LockInfo lock = in.lockInLeague() && in.lockWeeks().contains(week)
+                ? in.locks().get(new LockKey(week, holder, player)) : null;
+        return new Cell(player, points, heldPoints, sorted(flags), heldBy, games, lock);
+    }
+
+    /** The starter, else the only lister; with several listers and no starter: mine, then the partner, then the lowest id. */
+    private static Integer holderOf(OwnershipTimeline.Holding h, Inputs in) {
+        if (h.startedBy() != null) return h.startedBy();
+        if (h.rosters().isEmpty()) return null;
+        if (h.rosters().size() == 1) return h.rosters().iterator().next();
+        if (h.rosters().contains(in.myRosterId())) return in.myRosterId();
+        if (h.rosters().contains(in.partnerRosterId())) return in.partnerRosterId();
+        return Collections.min(h.rosters());
+    }
+
+    private static List<Flag> sorted(EnumSet<Flag> flags) {
+        return List.copyOf(flags);
+    }
+
+    static double round2(double d) {
+        return Math.round(d * 100.0) / 100.0;
+    }
+}

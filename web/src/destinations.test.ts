@@ -177,15 +177,28 @@ describe('destinationsFor', () => {
     }
   })
 
+  // Spec 081: the trade lab checks a trade you could still make, so it lives on the newest season even when
+  // an older one is being viewed, and sits right after Bench points in the Season tab.
+  it('points the trade lab at the chain head, not the viewed season', () => {
+    const older = draft({ sleeperDraftId: 'D_OLD', sleeperLeagueId: 'L_OLD', season: 2025 })
+    const current = draft({ sleeperDraftId: 'D_NEW', sleeperLeagueId: 'L_NEW', season: 2026 })
+    const row = LEAGUE_DESTINATIONS.find((d) => d.key === 'tradeLab')!
+    expect(row.href({ lineage: { current, seasons: [current, older] }, season: older })).toBe('/leagues/L_NEW/trade-lab')
+    const keys = LEAGUE_DESTINATIONS.filter((d) => d.tab === 'season').map((d) => d.key)
+    expect(keys.indexOf('tradeLab')).toBe(keys.indexOf('rosterManagement') + 1)
+    expect(destinationFromPath('/leagues/L1/trade-lab')).toBe('tradeLab')
+  })
+
   // The rule as an iteration rather than a list, so a new league page added to
   // the table defaults to "one season" and has to opt out by name.
   it('every /leagues/ row except the chain-wide ones uses the viewed season', () => {
     const older = draft({ sleeperDraftId: 'D_OLD', sleeperLeagueId: 'L_OLD', season: 2025 })
     const current = draft({ sleeperDraftId: 'D_NEW', sleeperLeagueId: 'L_NEW', season: 2026 })
     const ctxOlder: LeagueContext = { lineage: { current, seasons: [current, older] }, season: older }
+    // `tradeLab` is the chain head by design (spec 081): you can only still make a trade this season.
     // `power` is chain-wide for now; whether it should follow the season is
     // pending decision T019 (specs/011). Remove it from this set if that lands.
-    const chainWide = new Set(['home', 'history', 'power'])
+    const chainWide = new Set(['home', 'history', 'power', 'tradeLab'])
     let checked = 0
     for (const d of LEAGUE_DESTINATIONS) {
       if (d.isAction) continue
@@ -554,7 +567,7 @@ describe('league tabs', () => {
     const rows = (tab: LeagueTab) => LEAGUE_DESTINATIONS.filter((d) => d.tab === tab).map((d) => d.key)
     expect(rows('home')).toEqual(['home'])
     expect(rows('matchups')).toEqual(['weeklyReport', 'schedule', 'weeklyPot'])
-    expect(rows('season')).toEqual(['power', 'forecast', 'analysis', 'expectedWins', 'rosterManagement', 'superlatives'])
+    expect(rows('season')).toEqual(['power', 'forecast', 'analysis', 'expectedWins', 'rosterManagement', 'tradeLab', 'superlatives'])
     expect(rows('players')).toEqual(['stats', 'trends', 'players', 'compare'])
     expect(rows('draft')).toEqual(['board', 'live', 'adp', 'mock'])
     expect(rows('history')).toEqual(['history', 'rivalries'])

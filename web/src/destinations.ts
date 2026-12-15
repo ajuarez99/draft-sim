@@ -44,7 +44,7 @@ export type LeagueContext = {
 
 export type DestinationKey =
   | 'home' | 'board' | 'live' | 'history' | 'power' | 'analysis'
-  | 'rosterManagement' | 'expectedWins' | 'forecast' | 'weeklyReport' | 'superlatives' | 'mock' | 'schedule' | 'trends' | 'players' | 'compare' | 'stats' | 'rivalries' | 'adp' | 'weeklyPot'
+  | 'rosterManagement' | 'tradeLab' | 'expectedWins' | 'forecast' | 'weeklyReport' | 'superlatives' | 'mock' | 'schedule' | 'trends' | 'players' | 'compare' | 'stats' | 'rivalries' | 'adp' | 'weeklyPot'
 
 /** The league's tabs, left to right (claude/site-redesign.md Phase 2). */
 export type LeagueTab = 'home' | 'matchups' | 'season' | 'players' | 'draft' | 'history'
@@ -324,6 +324,23 @@ export const LEAGUE_DESTINATIONS: readonly LeagueDestination[] = [
     // one season: the page reads the season it is opened on
     href: (ctx) => `/leagues/${ctx.season.sleeperLeagueId}/roster-management`,
     match: /^\/leagues\/([^/]+)\/roster-management\/?$/,
+    idKind: 'league',
+    requiresStatus: null,
+    isAction: false,
+    inNav: true,
+  },
+  {
+    key: 'tradeLab',
+    group: 'season',
+    tab: 'season',
+    // Both sports: it adds up credited weekly points already stored (specs/081). Whether the league can use it
+    // (Sleeper only, current season) is the page's own availability answer, not a sport rule.
+    sports: ['nfl', 'nba'],
+    label: 'Trade lab',
+    // whole chain head, NOT ctx.season: the lab checks a trade you could still make, so it only exists for
+    // the league's newest season. A rail link from an older season must land on the current one.
+    href: (ctx) => `/leagues/${ctx.lineage.current.sleeperLeagueId}/trade-lab`,
+    match: /^\/leagues\/([^/]+)\/trade-lab\/?$/,
     idKind: 'league',
     requiresStatus: null,
     isAction: false,

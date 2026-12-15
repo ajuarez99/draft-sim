@@ -4590,6 +4590,136 @@ export const saveWeeklyPotSettings = (
     body: JSON.stringify(body),
   }).then(json<WeeklyPot>)
 
+// --- spec 081: trade lab ------------------------------------------------------------------------------
+// Mirrors specs/081-trade-lab/contracts/trade-lab-api.md (with its "Amended after review" section), field for
+// field. Totals are `number | null`: a MISSING week has none. Nothing here is a projection.
+
+export type TradeLabPlayer = {
+  playerId: string
+  name: string
+  position: string | null
+  team: string | null
+}
+
+export type TradeLabTeam = {
+  rosterId: number
+  teamName: string
+  avatarId: string | null
+  players: TradeLabPlayer[]
+}
+
+/** GET /api/leagues/{id}/trade-lab/rosters. `available=false` carries a `reason` and may carry no teams. */
+export type TradeLabRosters = {
+  available: boolean
+  reason: string | null
+  season: number | null
+  sport: Sport | null
+  myRosterId: number | null
+  /** ISO timestamp: the oldest roster fetch the picker's lists rest on. */
+  rostersAsOf: string | null
+  teams: TradeLabTeam[]
+}
+
+export type TradeLabFlag =
+  | 'BENCHED'
+  | 'OTHER_TEAM'
+  | 'FREE_AGENT'
+  | 'ALREADY_YOURS'
+  | 'ALREADY_THEIRS'
+  | 'DIDNT_PLAY'
+  | 'SAT_CREDITED_GAME'
+  | 'BYE'
+
+export type TradeLabCell = {
+  playerId: string
+  /** What counts: 0 when the flag says it does not transfer. */
+  points: number
+  /** The stored credit, set when `points` was zeroed (ALREADY_YOURS / ALREADY_THEIRS). */
+  heldPoints: number | null
+  flags: TradeLabFlag[]
+  /** Set with OTHER_TEAM. */
+  heldBy: { rosterId: number; teamName: string } | null
+  /** Set with SAT_CREDITED_GAME. */
+  gamesPlayed: number | null
+  /** A provable lock in a lock-in league. */
+  lock: { gameDate: string | null; lastGamePoints: number } | null
+}
+
+export type TradeLabPickup = { playerId: string; name: string; points: number }
+
+export type TradeLabScoreSource = 'FEED' | 'OFFICIAL' | 'COMMISSIONER'
+
+/** One team's week score. `officialTotal` is null when the feed is the answer (`scoreSource` FEED). */
+export type TradeLabScore = {
+  rosterId: number
+  teamName: string
+  feedTotal: number
+  officialTotal: number | null
+  scoreSource: TradeLabScoreSource
+}
+
+export type TradeLabWeek = {
+  week: number
+  status: 'COUNTED' | 'MISSING'
+  /** MISSING only: which team's breakdown is absent. */
+  missingReason: string | null
+  give: TradeLabCell[]
+  get: TradeLabCell[]
+  pickups: TradeLabPickup[]
+  missingPickups: number
+  pickupsMade: number
+  pickupsVisible: number
+  giveTotal: number | null
+  getTotal: number | null
+  net: number | null
+  running: number | null
+  lockData: 'AVAILABLE' | 'NONE'
+  lockDataReason: string | null
+  /** Null on a MISSING week. */
+  mine: TradeLabScore | null
+  partner: TradeLabScore | null
+  scoreMismatch: boolean
+}
+
+export type TradeLabDirection = 'GAINED' | 'TO_MAKE_UP' | 'EVEN'
+
+/** GET /api/leagues/{id}/trade-lab. A 400 `{ error }` for a bad proposal surfaces as an ApiError. */
+export type TradeLabResult = {
+  available: true
+  season: number
+  sport: Sport
+  lockInLeague: boolean
+  /** The last COUNTED week (0 when none). */
+  throughWeek: number
+  weeksCounted: number
+  weeksSkipped: number[]
+  spotsLost: number
+  give: { playerId: string; name: string }[]
+  get: { playerId: string; name: string }[]
+  weeks: TradeLabWeek[]
+  /** Null with `direction` when no week was counted: nothing to compare, which is not an even trade. */
+  total: number | null
+  direction: TradeLabDirection | null
+  /** The get side's credited points over the counted weeks: the total `getPointsWhileNotStarted` is part of. */
+  getTotalCounted: number
+  getPointsWhileNotStarted: number
+  caveats: string[]
+}
+
+/** GET /trade-lab answers 200 with this when the league can't use the lab (same reasons as /rosters). */
+export type TradeLabUnavailable = { available: false; reason: string }
+
+export const getTradeLabRosters = (sleeperLeagueId: string) =>
+  apiFetch(`/api/leagues/${sleeperLeagueId}/trade-lab/rosters`).then(json<TradeLabRosters>)
+
+export const getTradeLab = (
+  sleeperLeagueId: string,
+  q: { partner: number; give: string[]; get: string[] },
+) => {
+  const p = new URLSearchParams({ partner: String(q.partner), give: q.give.join(','), get: q.get.join(',') })
+  return apiFetch(`/api/leagues/${sleeperLeagueId}/trade-lab?${p.toString()}`).then(json<TradeLabResult | TradeLabUnavailable>)
+}
+
 // --- spec 057: commissioner score override ---------------------------------------------------------
 // Mirrors engine/ScoreOverrideService's View, Team, Checks, Totals, Records (Java records), field for field.
 
