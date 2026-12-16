@@ -5,12 +5,17 @@ import com.ballknowers.draftsim.engine.TradeLabService;
 import com.ballknowers.draftsim.store.LeagueMembership;
 import com.ballknowers.draftsim.store.LeagueRepository;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import com.ballknowers.draftsim.store.JsonUtil;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -103,6 +108,66 @@ public class TradeLabController {
         return ResponseEntity.ok(body(e));
     }
 
+    /**
+     * Saves the caller's own lock for one player and week (lock-entry addendum). The body is read by hand, after
+     * the visibility check, so a stranger sending junk still gets the scoping 404 and not a binding 400. The
+     * roster is the caller's own and is never read from the request.
+     */
+    @PutMapping("/leagues/{sleeperId}/trade-lab/locks")
+    public ResponseEntity<Map<String, Object>> enterLock(@PathVariable String sleeperId,
+                                                         @RequestBody(required = false) String body,
+                                                         @RequestHeader(value = "X-Sleeper-User", required = false) String sleeperUserId) {
+        Optional<LeagueRepository.LeagueRow> league = membership.visibleLeague(sleeperId, sleeperUserId);
+        if (league.isEmpty()) return ResponseEntity.notFound().build();
+        Map<String, Object> in;
+        try {
+            in = JsonUtil.readMap(body);
+        } catch (RuntimeException ex) {
+            return error("The request body must be JSON: {week, playerId, gameDate}.");
+        }
+        // The JSON literal `null` reads as a null map, not an exception (CR-02).
+        if (in == null) return error("The request body must be JSON: {week, playerId, gameDate}.");
+        Integer week = in.get("week") instanceof Number n && n.doubleValue() == n.intValue() ? n.intValue() : null;
+        String playerId = in.get("playerId") instanceof String s ? s : null;
+        String gameDate = in.get("gameDate") instanceof String s ? s : null;
+        try {
+            tradeLab.enterLock(league.get(), sleeperUserId, week, playerId, gameDate);
+        } catch (TradeLabService.InvalidTrade bad) {
+            return error(bad.getMessage());
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Removes the caller's own entered lock; the feed's credit applies again. Idempotent. */
+    @DeleteMapping("/leagues/{sleeperId}/trade-lab/locks")
+    public ResponseEntity<Map<String, Object>> clearLock(@PathVariable String sleeperId,
+                                                         @RequestParam(value = "week", required = false) String week,
+                                                         @RequestParam(value = "playerId", required = false) String playerId,
+                                                         @RequestHeader(value = "X-Sleeper-User", required = false) String sleeperUserId) {
+        Optional<LeagueRepository.LeagueRow> league = membership.visibleLeague(sleeperId, sleeperUserId);
+        if (league.isEmpty()) return ResponseEntity.notFound().build();
+        Integer w = null;
+        if (week != null) {
+            try {
+                w = Integer.parseInt(week.trim());
+            } catch (NumberFormatException ignored) {
+                // stays null: the service answers "not a week the trade lab covers"
+            }
+        }
+        try {
+            tradeLab.clearLock(league.get(), sleeperUserId, w, playerId);
+        } catch (TradeLabService.InvalidTrade bad) {
+            return error(bad.getMessage());
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    private static ResponseEntity<Map<String, Object>> error(String message) {
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put("error", message);
+        return ResponseEntity.badRequest().body(err);
+    }
+
     /** Comma-separated ids; blank pieces are dropped, so "a,,b" and a missing parameter read as given. */
     private static List<String> ids(String csv) {
         List<String> out = new ArrayList<>();
@@ -167,6 +232,9 @@ public class TradeLabController {
             pm.put("name", e.pickupNames().getOrDefault(p.playerId(), "Player " + p.playerId()));
             pm.put("points", p.points());
             pm.put("lock", lock(p.lock()));
+            pm.put("entered", p.entered());
+            pm.put("feedPoints", p.feedPoints());
+            pm.put("games", games(p.games()));
             pickups.add(pm);
         }
         m.put("pickups", pickups);
@@ -182,6 +250,25 @@ public class TradeLabController {
         m.put("mine", score(w.mine(), e));
         m.put("partner", score(w.partner(), e));
         m.put("scoreMismatch", w.scoreMismatch());
+        List<Map<String, Object>> elsewhere = new ArrayList<>();
+        for (TradeLab.EnteredNote n : w.enteredElsewhere()) {
+            Map<String, Object> nm = new LinkedHashMap<>();
+            nm.put("playerId", n.playerId());
+            nm.put("name", e.pickupNames().getOrDefault(n.playerId(), "Player " + n.playerId()));
+            nm.put("points", n.points());
+            nm.put("feedPoints", n.feedPoints());
+            elsewhere.add(nm);
+        }
+        m.put("enteredElsewhere", elsewhere);
+        List<Map<String, Object>> ignored = new ArrayList<>();
+        for (TradeLab.IgnoredEntry n : w.enteredIgnored()) {
+            Map<String, Object> nm = new LinkedHashMap<>();
+            nm.put("playerId", n.playerId());
+            nm.put("name", e.pickupNames().getOrDefault(n.playerId(), "Player " + n.playerId()));
+            nm.put("gameDate", n.gameDate().toString());
+            ignored.add(nm);
+        }
+        m.put("enteredIgnored", ignored);
         return m;
     }
 
@@ -193,6 +280,7 @@ public class TradeLabController {
         m.put("feedTotal", s.feedTotal());
         m.put("officialTotal", s.officialTotal());
         m.put("scoreSource", s.scoreSource().name());
+        m.put("correctedTotal", s.correctedTotal());
         return m;
     }
 
@@ -214,7 +302,23 @@ public class TradeLabController {
         }
         m.put("gamesPlayed", c.gamesPlayed());
         m.put("lock", lock(c.lock()));
+        m.put("entered", c.entered());
+        m.put("feedPoints", c.feedPoints());
+        m.put("games", games(c.games()));
         return m;
+    }
+
+    /** null, or [{date, points}]; only my own give cells and pickups carry a list. */
+    private static List<Map<String, Object>> games(List<TradeLab.GameScore> gs) {
+        if (gs == null) return null;
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (TradeLab.GameScore g : gs) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("date", g.date().toString());
+            m.put("points", g.points());
+            out.add(m);
+        }
+        return out;
     }
 
     /** null, or {gameDate: string|null, lastGamePoints}; shared by give/get cells and pickups. */

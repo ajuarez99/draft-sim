@@ -138,6 +138,19 @@ class AccessControlMvcIT {
             mvc.perform(get("/api/leagues/" + LEAGUE + "/" + path).header("X-Sleeper-User", STRANGER))
                     .andExpect(status().isNotFound());
         }
+        // The trade lab's lock-entry writes (081 addendum) are scoped the same way: absent, blank and a
+        // stranger all get the one 404, whatever the body says.
+        String lockBody = "{\"week\": 1, \"playerId\": \"a\", \"gameDate\": \"2026-11-23\"}";
+        for (String who : new String[] {null, "", "   ", STRANGER}) {
+            var write = put("/api/leagues/" + LEAGUE + "/trade-lab/locks").contentType("application/json").content(lockBody);
+            var clear = delete("/api/leagues/" + LEAGUE + "/trade-lab/locks?week=1&playerId=a");
+            if (who != null) {
+                write = write.header("X-Sleeper-User", who);
+                clear = clear.header("X-Sleeper-User", who);
+            }
+            mvc.perform(write).andExpect(status().isNotFound());
+            mvc.perform(clear).andExpect(status().isNotFound());
+        }
         // The real member is not turned away by the same rule (the route may still 4xx/5xx for
         // want of ingested data -- what matters is that it is not the scoping 404, checked via ballot,
         // which needs no ingested data).

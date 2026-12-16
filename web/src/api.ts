@@ -4684,13 +4684,31 @@ export type TradeLabCell = {
   gamesPlayed: number | null
   /** A provable lock in a lock-in league. */
   lock: TradeLabLock | null
+  /** True when `points` and `lock` come from a lock the caller entered (my own give cells only). */
+  entered: boolean
+  /** The feed's credit an entered lock replaced; null when nothing was entered. */
+  feedPoints: number | null
+  /** My give cells in a lock-in league: his games that week from his arrival on my roster, date order. Null on the partner's cells. */
+  games: TradeLabGame[] | null
 }
+
+/** One played game, scored under the league's scoring. `date` is an ISO calendar date. */
+export type TradeLabGame = { date: string; points: number }
 
 /** A provable lock on one player in one week; gameDate is null when only an earlier game is known. */
 export type TradeLabLock = { gameDate: string | null; lastGamePoints: number }
 
 /** `lock` is the same provable lock a give/get cell carries, for the pickup the trade would cost. */
-export type TradeLabPickup = { playerId: string; name: string; points: number; lock: TradeLabLock | null }
+export type TradeLabPickup = {
+  playerId: string
+  name: string
+  points: number
+  lock: TradeLabLock | null
+  /** As on TradeLabCell: an entered lock, what the feed had, and the games to choose from. */
+  entered: boolean
+  feedPoints: number | null
+  games: TradeLabGame[] | null
+}
 
 export type TradeLabScoreSource = 'FEED' | 'OFFICIAL' | 'COMMISSIONER'
 
@@ -4701,7 +4719,15 @@ export type TradeLabScore = {
   feedTotal: number
   officialTotal: number | null
   scoreSource: TradeLabScoreSource
+  /** My team only: feed total with each entered lock's credit in place of the feed's. Null when nothing is entered that week. */
+  correctedTotal: number | null
 }
+
+/** An entered lock of mine that is in `mine.correctedTotal` but on no row of this trade's week. */
+export type TradeLabEnteredElsewhere = { playerId: string; name: string; points: number; feedPoints: number }
+
+/** An entered lock whose game is no longer one of the player's games; Sleeper's credit is used instead. */
+export type TradeLabEnteredIgnored = { playerId: string; name: string; gameDate: string }
 
 export type TradeLabWeek = {
   week: number
@@ -4724,6 +4750,9 @@ export type TradeLabWeek = {
   mine: TradeLabScore | null
   partner: TradeLabScore | null
   scoreMismatch: boolean
+  /** My entries the rows cannot show, and the ones that were dropped. Empty on a MISSING week. */
+  enteredElsewhere: TradeLabEnteredElsewhere[]
+  enteredIgnored: TradeLabEnteredIgnored[]
 }
 
 export type TradeLabDirection = 'GAINED' | 'TO_MAKE_UP' | 'EVEN'
@@ -4763,6 +4792,26 @@ export const getTradeLab = (
 ) => {
   const p = new URLSearchParams({ partner: String(q.partner), give: q.give.join(','), get: q.get.join(',') })
   return apiFetch(`/api/leagues/${sleeperLeagueId}/trade-lab?${p.toString()}`).then(json<TradeLabResult | TradeLabUnavailable>)
+}
+
+/**
+ * PUT /trade-lab/locks: saves the game the caller says they locked for one of their OWN players in one week.
+ * The roster is the caller's, never sent. 204 on success; a 400 `{ error }` (not one of his games, no roster,
+ * bad week) throws with the server's message.
+ */
+export const putTradeLabLock = (sleeperLeagueId: string, body: { week: number; playerId: string; gameDate: string }) =>
+  apiFetch(`/api/leagues/${sleeperLeagueId}/trade-lab/locks`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((res) => conductListResult<void>(res))
+
+/** DELETE /trade-lab/locks: the feed's credit applies again. 204, also when nothing was entered. */
+export const deleteTradeLabLock = (sleeperLeagueId: string, q: { week: number; playerId: string }) => {
+  const p = new URLSearchParams({ week: String(q.week), playerId: q.playerId })
+  return apiFetch(`/api/leagues/${sleeperLeagueId}/trade-lab/locks?${p.toString()}`, { method: 'DELETE' }).then(
+    (res) => conductListResult<void>(res),
+  )
 }
 
 // --- spec 057: commissioner score override ---------------------------------------------------------

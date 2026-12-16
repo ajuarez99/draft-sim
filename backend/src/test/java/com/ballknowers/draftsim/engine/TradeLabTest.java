@@ -34,7 +34,7 @@ class TradeLabTest {
 
     private static Inputs inputs(List<Integer> weeks, List<Breakdown> bds, List<String> give, List<String> get) {
         return new Inputs(weeks, bds, Set.of(ME, THEM, THIRD), NAMES, ME, THEM, give, get,
-                List.of(), null, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), Map.of());
+                List.of(), null, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
     }
 
     /** Roster 3 with filler so every roster has a usable breakdown. */
@@ -45,7 +45,7 @@ class TradeLabTest {
     private static Inputs with(Inputs i, List<CompletedAdd> adds, Instant opens) {
         return new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), i.myRosterId(), i.partnerRosterId(),
                 i.give(), i.get(), adds, opens, i.lockInLeague(), i.lockWeeks(), i.lockReason(), i.locks(),
-                i.gameFlags(), i.gamesPlayed(), i.weeksWithGames(), i.byeWeeks(), i.officialScores());
+                i.gameFlags(), i.gamesPlayed(), i.weeksWithGames(), i.byeWeeks(), i.officialScores(), i.enteredLocks(), i.weekGames());
     }
 
     // ------------------------------------------------------------ US1
@@ -163,7 +163,7 @@ class TradeLabTest {
                 b(1, ME, m("x", 1.0), "x"), b(1, THEM, m("y", 2.0), "y"),
                 b(1, THIRD, m("dup", 7.0, "z", 5.0), "z"), b(1, 4, m("dup", 8.0, "q", 1.0), "q"));
         Inputs in = new Inputs(List.of(1), others, Set.of(ME, THEM, THIRD, 4), NAMES, ME, THEM, List.of("x"), List.of("dup"),
-                List.of(), null, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), Map.of());
+                List.of(), null, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
         Cell lowest = TradeLab.evaluate(in).weeks().get(0).get().get(0);
         assertEquals(7.0, lowest.points());
         assertEquals(THIRD, lowest.heldByRosterId());
@@ -387,7 +387,7 @@ class TradeLabTest {
     private static Inputs basketball(Inputs i, Map<String, Map<Integer, Integer>> played, Set<Integer> ingested) {
         return new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), i.myRosterId(), i.partnerRosterId(),
                 i.give(), i.get(), i.adds(), i.seasonOpensAt(), i.lockInLeague(), i.lockWeeks(), i.lockReason(), i.locks(),
-                true, played, ingested, i.byeWeeks(), i.officialScores());
+                true, played, ingested, i.byeWeeks(), i.officialScores(), i.enteredLocks(), i.weekGames());
     }
 
     @Test
@@ -420,7 +420,7 @@ class TradeLabTest {
         Inputs base = inputs(List.of(5), bds, List.of("p"), List.of("wr", "DEN"));
         Inputs in = new Inputs(base.weeks(), base.breakdowns(), base.allRosterIds(), base.teamNames(), ME, THEM,
                 base.give(), base.get(), List.of(), null, false, Set.of(), null, Map.of(),
-                false, Map.of(), Set.of(), Map.of("wr", Set.of(5)), Map.of());
+                false, Map.of(), Set.of(), Map.of("wr", Set.of(5)), Map.of(), Map.of(), Map.of());
         List<Cell> get = TradeLab.evaluate(in).weeks().get(0).get();
         assertTrue(get.get(0).flags().contains(Flag.BYE));
         assertFalse(get.get(1).flags().contains(Flag.BYE));
@@ -437,7 +437,7 @@ class TradeLabTest {
         Inputs in = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
                 List.of(), null, true, Set.of(1), "Lock-in was not measured for week 2.",
                 Map.of(new LockKey(1, THEM, "star"), info, new LockKey(2, THEM, "star"), info),
-                false, Map.of(), Set.of(), Map.of(), Map.of());
+                false, Map.of(), Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
         Result r = TradeLab.evaluate(in);
         assertEquals(info, r.weeks().get(0).get().get(0).lock());
         assertNull(r.weeks().get(0).give().get(0).lock(), "no lock on my player");
@@ -461,7 +461,7 @@ class TradeLabTest {
         LockInfo lockB = new LockInfo(LocalDate.of(2026, 12, 10), 23.0);
         Map<LockKey, LockInfo> locks = Map.of(new LockKey(3, ME, "streamB"), lockB);
         Inputs on = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
-                adds, OPENS, true, Set.of(3), null, locks, false, Map.of(), Set.of(), Map.of(), Map.of());
+                adds, OPENS, true, Set.of(3), null, locks, false, Map.of(), Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
         Pickup charged = TradeLab.evaluate(on).weeks().get(0).pickups().get(0);
         assertEquals("streamB", charged.playerId());
         assertEquals(7.0, charged.points(), "selection is still by points");
@@ -472,12 +472,12 @@ class TradeLabTest {
         // Same entry, but a charged pickup with no LockKey entry carries null.
         Inputs unlockedB = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
                 adds, OPENS, true, Set.of(3), null, Map.of(new LockKey(3, ME, "streamA"), lockB),
-                false, Map.of(), Set.of(), Map.of(), Map.of());
+                false, Map.of(), Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
         assertNull(TradeLab.evaluate(unlockedB).weeks().get(0).pickups().get(0).lock());
 
         // A league without lock-ins never shows one, whatever is in the map.
         Inputs off = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
-                adds, OPENS, false, Set.of(3), null, locks, false, Map.of(), Set.of(), Map.of(), Map.of());
+                adds, OPENS, false, Set.of(3), null, locks, false, Map.of(), Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
         Pickup offPickup = TradeLab.evaluate(off).weeks().get(0).pickups().get(0);
         assertEquals("streamB", offPickup.playerId());
         assertNull(offPickup.lock());
@@ -495,7 +495,7 @@ class TradeLabTest {
                 1, Map.of(ME, new OfficialScore(10.0, ScoreSource.OFFICIAL), THEM, new OfficialScore(40.5, ScoreSource.COMMISSIONER)),
                 2, Map.of(ME, new OfficialScore(10.0, ScoreSource.OFFICIAL)));
         Inputs in = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
-                List.of(), null, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), official);
+                List.of(), null, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), official, Map.of(), Map.of());
         Result r = TradeLab.evaluate(in);
         WeekRow w1 = r.weeks().get(0);
         assertTrue(w1.scoreMismatch());
@@ -505,5 +505,243 @@ class TradeLabTest {
         assertFalse(r.weeks().get(1).scoreMismatch(), "official equals feed");
         assertEquals(ScoreSource.FEED, r.weeks().get(1).partner().scoreSource());
         assertNull(r.weeks().get(1).partner().officialTotal());
+    }
+
+    // ------------------------------------------------------------ lock entry (081 addendum)
+
+    private static GameScore g(String date, double pts) {
+        return new GameScore(LocalDate.parse(date), pts);
+    }
+
+    /** A lock-in league where I may enter locks and the games per player-week are given. */
+    private static Inputs lockEntry(Inputs i, List<CompletedAdd> adds, Map<LockKey, LocalDate> entered,
+                                    Map<String, Map<Integer, List<GameScore>>> games) {
+        return new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
+                adds, OPENS, true, Set.of(6), null, Map.of(), false, Map.of(), Set.of(), Map.of(), i.officialScores(),
+                entered, games);
+    }
+
+    private static final Map<String, Map<Integer, List<GameScore>>> SHAI_GAMES = Map.of(
+            "shai", Map.of(6, List.of(g("2026-11-23", 33.0), g("2026-11-26", 26.5), g("2026-11-28", 22.5))));
+
+    @Test
+    void enteredLockReplacesTheFeedCreditAndKeepsWhatTheFeedSaid() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0, "x", 10.0), "shai", "x"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Inputs i = lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-26")), SHAI_GAMES);
+        Cell c = TradeLab.evaluate(i).weeks().get(0).give().get(0);
+        assertEquals(26.5, c.points());
+        assertTrue(c.entered());
+        assertEquals(33.0, c.feedPoints());
+        assertEquals(new LockInfo(LocalDate.parse("2026-11-26"), 22.5), c.lock(), "locked on a middle game, last game 22.5");
+        assertEquals(3, c.games().size());
+        assertEquals(TradeLab.evaluate(i).weeks().get(0).giveTotal(), 26.5);
+    }
+
+    @Test
+    void enteringTheLastGameMeansNotLockedButStillEntered() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Inputs i = lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-28")), SHAI_GAMES);
+        Cell c = TradeLab.evaluate(i).weeks().get(0).give().get(0);
+        assertEquals(22.5, c.points());
+        assertTrue(c.entered());
+        assertNull(c.lock(), "the last game is the default, not a lock");
+        assertEquals(33.0, c.feedPoints());
+    }
+
+    @Test
+    void anEnteredGameThatIsNoLongerOneOfHisGamesIsIgnored() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Inputs i = lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-30")), SHAI_GAMES);
+        Cell c = TradeLab.evaluate(i).weeks().get(0).give().get(0);
+        assertEquals(33.0, c.points());
+        assertFalse(c.entered());
+        assertNull(c.feedPoints());
+    }
+
+    @Test
+    void partnerCellsAreNeverCorrectedAndCarryNoGames() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Map<String, Map<Integer, List<GameScore>>> games = new HashMap<>(SHAI_GAMES);
+        games.put("embiid", Map.of(6, List.of(g("2026-11-23", 28.5), g("2026-11-28", 10.0))));
+        // An entry keyed to the partner's roster must not be read either.
+        Map<LockKey, LocalDate> entered = Map.of(
+                new LockKey(6, THEM, "embiid"), LocalDate.parse("2026-11-28"),
+                new LockKey(6, ME, "embiid"), LocalDate.parse("2026-11-28"));
+        Cell c = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                entered, games)).weeks().get(0).get().get(0);
+        assertEquals(28.5, c.points());
+        assertFalse(c.entered());
+        assertNull(c.feedPoints());
+        assertNull(c.games());
+    }
+
+    @Test
+    void gamesBeforeHeJoinedMyRosterAreNotChoices() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 22.5), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        // Added on 11/26 at 16:00 ET = 21:00Z: the 11/23 game was before him, the 11/26 game stays.
+        List<CompletedAdd> adds = List.of(add(6, ME, "shai", "WAIVER", "2026-11-26T21:00:00Z"));
+        Cell c = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), adds,
+                Map.of(), SHAI_GAMES)).weeks().get(0).give().get(0);
+        assertEquals(List.of(g("2026-11-26", 26.5), g("2026-11-28", 22.5)), c.games());
+        // 11:00 ET on 11/27 is after the 11/26 game's date: it goes too.
+        List<CompletedAdd> later = List.of(add(6, ME, "shai", "WAIVER", "2026-11-27T16:00:00Z"));
+        Cell c2 = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), later,
+                Map.of(), SHAI_GAMES)).weeks().get(0).give().get(0);
+        assertEquals(List.of(g("2026-11-28", 22.5)), c2.games());
+    }
+
+    @Test
+    void preferenceOrdering_anEnteredLockThatRaisesTheCheapestPickupMakesTheNextOneTheCharged() {
+        // streamB (7.0 in the feed) is the cheapest started pickup and would be charged; the owner says he
+        // locked streamB's first game (24.0), which lifts him above streamA (18.5), so streamA is charged.
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 50.0, "streamA", 18.5, "streamB", 7.0), "shai", "streamA", "streamB"),
+                b(6, THEM, m("embiid", 20.0, "mitch", 21.0), "embiid", "mitch"), third(6));
+        List<CompletedAdd> adds = List.of(
+                add(6, ME, "streamA", "WAIVER", "2026-11-02T00:00:00Z"),
+                add(6, ME, "streamB", "FREE_AGENT", "2026-11-02T01:00:00Z"));
+        Map<String, Map<Integer, List<GameScore>>> games = Map.of(
+                "streamB", Map.of(6, List.of(g("2026-11-24", 24.0), g("2026-11-28", 7.0))),
+                "streamA", Map.of(6, List.of(g("2026-11-25", 18.5))));
+        Inputs base = inputs(List.of(6), bds, List.of("shai"), List.of("embiid", "mitch"));
+
+        Pickup before = TradeLab.evaluate(lockEntry(base, adds, Map.of(), games)).weeks().get(0).pickups().get(0);
+        assertEquals("streamB", before.playerId());
+        assertEquals(7.0, before.points());
+
+        Pickup after = TradeLab.evaluate(lockEntry(base, adds,
+                Map.of(new LockKey(6, ME, "streamB"), LocalDate.parse("2026-11-24")), games)).weeks().get(0).pickups().get(0);
+        assertEquals("streamA", after.playerId(), "corrected 24.0 is above 18.5, so the cheaper pickup is now streamA");
+        assertEquals(18.5, after.points());
+        assertFalse(after.entered());
+        assertEquals(List.of(g("2026-11-25", 18.5)), after.games());
+    }
+
+    @Test
+    void anEnteredChargedPickupShowsWhatSleeperHad() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 50.0, "streamA", 7.0), "shai", "streamA"),
+                b(6, THEM, m("embiid", 20.0, "mitch", 21.0), "embiid", "mitch"), third(6));
+        List<CompletedAdd> adds = List.of(add(6, ME, "streamA", "WAIVER", "2026-11-02T00:00:00Z"));
+        Map<String, Map<Integer, List<GameScore>>> games = Map.of(
+                "streamA", Map.of(6, List.of(g("2026-11-24", 12.0), g("2026-11-28", 7.0))));
+        Pickup p = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid", "mitch")), adds,
+                Map.of(new LockKey(6, ME, "streamA"), LocalDate.parse("2026-11-24")), games)).weeks().get(0).pickups().get(0);
+        assertEquals(12.0, p.points());
+        assertTrue(p.entered());
+        assertEquals(7.0, p.feedPoints());
+        assertEquals(new LockInfo(LocalDate.parse("2026-11-24"), 7.0), p.lock());
+    }
+
+    @Test
+    void correctedTotalIsFeedMinusFeedCreditsPlusEnteredCredits() {
+        // Week 6 of the spec's acceptance: Shai 33.0 -> 22.5 and Kornet 4.0 -> 25.0, one bench player untouched.
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0, "kornet", 4.0, "core", 100.5, "bench", 9.0), "shai", "kornet", "core"),
+                b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Map<String, Map<Integer, List<GameScore>>> games = new HashMap<>(SHAI_GAMES);
+        games.put("kornet", Map.of(6, List.of(g("2026-11-23", 25.0), g("2026-11-25", 10.0), g("2026-11-28", 4.0))));
+        Map<LockKey, LocalDate> entered = Map.of(
+                new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-28"),
+                new LockKey(6, ME, "kornet"), LocalDate.parse("2026-11-23"));
+        WeekRow w = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                entered, games)).weeks().get(0);
+        assertEquals(137.5, w.mine().feedTotal());
+        assertEquals(137.5 - 33.0 - 4.0 + 22.5 + 25.0, w.mine().correctedTotal(), 1e-9);
+        assertEquals(148.0, w.mine().correctedTotal());
+        assertNull(w.partner().correctedTotal(), "the partner is never corrected");
+    }
+
+    @Test
+    void correctedTotalIsNullWhenNothingIsEntered() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        WeekRow w = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(), SHAI_GAMES)).weeks().get(0);
+        assertNull(w.mine().correctedTotal());
+        assertNull(w.partner().correctedTotal());
+    }
+
+    @Test
+    void aLeagueWithoutLockInsNeverOffersGamesOrCorrects() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Inputs i = inputs(List.of(6), bds, List.of("shai"), List.of("embiid"));
+        Inputs off = new Inputs(i.weeks(), i.breakdowns(), i.allRosterIds(), i.teamNames(), ME, THEM, i.give(), i.get(),
+                List.of(), OPENS, false, Set.of(), null, Map.of(), false, Map.of(), Set.of(), Map.of(), Map.of(),
+                Map.of(new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-26")), SHAI_GAMES);
+        Cell c = TradeLab.evaluate(off).weeks().get(0).give().get(0);
+        assertEquals(33.0, c.points());
+        assertFalse(c.entered());
+        assertNull(c.games());
+    }
+
+    @Test
+    void anAddJustAfterMidnightUtcStillCountsAsThePreviousEasternDay() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 22.5), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        // 2026-11-24T03:00Z is 22:00 ET on 11/23: the add's day is 11/23, so the 11/23 game stays a choice.
+        // Read as a UTC date (11/24) it would wrongly cut the 11/23 game.
+        List<CompletedAdd> adds = List.of(add(6, ME, "shai", "WAIVER", "2026-11-24T03:00:00Z"));
+        Cell c = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), adds,
+                Map.of(), SHAI_GAMES)).weeks().get(0).give().get(0);
+        assertEquals(List.of(g("2026-11-23", 33.0), g("2026-11-26", 26.5), g("2026-11-28", 22.5)), c.games());
+    }
+
+    @Test
+    void aBenchedGivePlayerHasNoLockToEnter_feedCreditStaysAndNoGamesAreOffered() {
+        // shai sat on my bench (not in starters); an entry for him must not move the cell or the total.
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0, "x", 10.0), "x"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        WeekRow w = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-26")), SHAI_GAMES)).weeks().get(0);
+        Cell c = w.give().get(0);
+        assertTrue(c.flags().contains(Flag.BENCHED));
+        assertEquals(33.0, c.points(), "the feed credit, not the entered game's 26.5");
+        assertFalse(c.entered());
+        assertNull(c.games(), "no Fix lock for a bench player");
+        assertEquals(33.0, w.giveTotal());
+        assertNull(w.mine().correctedTotal());
+        assertTrue(w.enteredElsewhere().isEmpty());
+        assertTrue(w.enteredIgnored().isEmpty());
+    }
+
+    @Test
+    void anEnteredStarterOnNoRowOfThisTradeIsNamedSoTheCorrectedTotalAddsUp() {
+        // kornet is neither given nor a charged pickup here, but his entry (4.0 -> 25.0) is in correctedTotal.
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0, "kornet", 4.0), "shai", "kornet"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        Map<String, Map<Integer, List<GameScore>>> games = new HashMap<>(SHAI_GAMES);
+        games.put("kornet", Map.of(6, List.of(g("2026-11-23", 25.0), g("2026-11-28", 4.0))));
+        WeekRow w = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(new LockKey(6, ME, "kornet"), LocalDate.parse("2026-11-23"),
+                        new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-28")), games)).weeks().get(0);
+        assertEquals(37.0 - 4.0 + 25.0 - 33.0 + 22.5, w.mine().correctedTotal(), 1e-9);
+        assertEquals(1, w.enteredElsewhere().size(), "shai has a row, kornet does not");
+        EnteredNote n = w.enteredElsewhere().get(0);
+        assertEquals("kornet", n.playerId());
+        assertEquals(25.0, n.points());
+        assertEquals(4.0, n.feedPoints());
+        assertTrue(w.enteredIgnored().isEmpty());
+    }
+
+    @Test
+    void anEntryWhoseGameNoLongerMatchesIsListedAsIgnoredAndTheFeedCreditIsUsed() {
+        List<Breakdown> bds = List.of(
+                b(6, ME, m("shai", 33.0), "shai"), b(6, THEM, m("embiid", 28.5), "embiid"), third(6));
+        WeekRow w = TradeLab.evaluate(lockEntry(inputs(List.of(6), bds, List.of("shai"), List.of("embiid")), List.of(),
+                Map.of(new LockKey(6, ME, "shai"), LocalDate.parse("2026-11-30")), SHAI_GAMES)).weeks().get(0);
+        assertEquals(33.0, w.give().get(0).points());
+        assertNull(w.mine().correctedTotal());
+        assertEquals(List.of(new IgnoredEntry("shai", LocalDate.parse("2026-11-30"))), w.enteredIgnored());
+        assertTrue(w.enteredElsewhere().isEmpty());
     }
 }

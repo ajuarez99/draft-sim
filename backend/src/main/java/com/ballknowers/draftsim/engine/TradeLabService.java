@@ -39,6 +39,7 @@ public class TradeLabService {
 
     public record NamedPlayer(String playerId, String name) {}
 
+    /** {@code pickupNames} names every player outside the trade that the page may mention: pickups and the entered locks of the week note. */
     public record Evaluation(int season, Sport sport, boolean lockInLeague, List<NamedPlayer> give,
                              List<NamedPlayer> get, Map<String, String> pickupNames,
                              Map<Integer, String> teamNames, TradeLab.Result result, List<String> caveats) {}
@@ -60,12 +61,16 @@ public class TradeLabService {
     private final PlayerGameRepository playerGames;
     private final LockInService lockIns;
     private final WeekScoreResolver scoreResolver;
+    private final EnteredLockRepository enteredLocks;
+    private final SeasonBoxCache boxCache;
+    private final GameScoringService gameScoring;
 
     public TradeLabService(LeagueRepository leagues, LeagueMembership membership, RosterSeasonRepository rosterSeasons,
                            LeagueMemberRepository members, RosterWeekPointsRepository weekPoints, ScoredWeeks scoredWeeks,
                            LeagueTransactionRepository transactions, SportScheduleRepository schedules,
                            PlayerRepository players, PlayerGameRepository playerGames, LockInService lockIns,
-                           WeekScoreResolver scoreResolver) {
+                           WeekScoreResolver scoreResolver, EnteredLockRepository enteredLocks,
+                           SeasonBoxCache boxCache, GameScoringService gameScoring) {
         this.leagues = leagues;
         this.membership = membership;
         this.rosterSeasons = rosterSeasons;
@@ -78,6 +83,101 @@ public class TradeLabService {
         this.playerGames = playerGames;
         this.lockIns = lockIns;
         this.scoreResolver = scoreResolver;
+        this.enteredLocks = enteredLocks;
+        this.boxCache = boxCache;
+        this.gameScoring = gameScoring;
+    }
+
+    // ------------------------------------------------------------------ entered locks (lock-entry addendum)
+
+    /**
+     * Saves the game the caller says they locked for one of their own players in one past week. The roster is
+     * the caller's own, never a parameter. Throws {@link InvalidTrade} (a 400) when the caller has no roster,
+     * the week is not one the lab covers, the league has no lock-ins, or the date is not one of that player's
+     * games that week from his arrival on the caller's roster.
+     */
+    public void enterLock(LeagueRepository.LeagueRow league, String sleeperUserId, Integer week, String playerId,
+                          String gameDate) {
+        Context ctx = lockContext(league, sleeperUserId, week, playerId);
+        if (gameDate == null || gameDate.isBlank()) throw new InvalidTrade("Pick the game you locked.");
+        java.time.LocalDate date;
+        try {
+            date = java.time.LocalDate.parse(gameDate.trim());
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw new InvalidTrade("The game date must look like 2026-11-23.");
+        }
+        int me = ctx.myRosterId();
+        List<TradeLab.GameScore> games = gamesFor(league, me, week, playerId, transactions.forSeason(league.id(), league.season()));
+        boolean known = false;
+        for (TradeLab.GameScore g : games) if (g.date().equals(date)) known = true;
+        if (!known) throw new InvalidTrade("That is not one of this player's games that week on your roster.");
+        enteredLocks.upsert(league.id(), week, me, playerId, date, sleeperUserId.trim());
+    }
+
+    /** Removes the caller's entered lock (idempotent). Same gates as {@link #enterLock}, minus the date. */
+    public void clearLock(LeagueRepository.LeagueRow league, String sleeperUserId, Integer week, String playerId) {
+        Context ctx = lockContext(league, sleeperUserId, week, playerId);
+        enteredLocks.delete(league.id(), week, ctx.myRosterId(), playerId);
+    }
+
+    private Context lockContext(LeagueRepository.LeagueRow league, String sleeperUserId, Integer week, String playerId) {
+        Context ctx = context(league, sleeperUserId);
+        if (ctx.unavailableReason() != null) throw new InvalidTrade(ctx.unavailableReason());
+        if (week == null || !ctx.weeks().contains(week)) throw new InvalidTrade("That is not a week the trade lab covers.");
+        if (playerId == null || playerId.isBlank()) throw new InvalidTrade("Pick a player.");
+        if (!lockIns.isLockInLeague(league)) throw new InvalidTrade("This league has no lock-ins to enter.");
+        return ctx;
+    }
+
+    /** One player's scored games in one week from his arrival on {@code rosterId}; empty when none or not on that roster. */
+    private List<TradeLab.GameScore> gamesFor(LeagueRepository.LeagueRow league, int rosterId, int week, String playerId,
+                                              List<LeagueTransactionRepository.Row> txRows) {
+        boolean listed = false;
+        boolean started = false;
+        for (RosterWeekPointsRepository.WeekBreakdown b : weekPoints.breakdownsFor(league.id(), league.season())) {
+            if (b.week() != week || b.rosterId() != rosterId) continue;
+            TradeLab.Breakdown bd = breakdown(b);
+            if (bd.points().containsKey(playerId)) listed = true;
+            if (bd.starters() != null && bd.starters().contains(playerId)) started = true;
+        }
+        if (!listed && !started) throw new InvalidTrade("That player was not on your roster that week.");
+        // A bench player has no lock in a lock-in league, so there is nothing to enter for him (CR-03).
+        if (!started) throw new InvalidTrade("Only a starter's lock can be entered.");
+        Map<String, Map<Integer, List<TradeLab.GameScore>>> raw = scoredGames(league, Set.of(playerId), Set.of(week));
+        List<TradeLab.GameScore> all = raw.getOrDefault(playerId, Map.of()).getOrDefault(week, List.of());
+        return TradeLab.gamesAfterArrival(WaiverPickupAttribution.completedAdds(txRows), week, rosterId, playerId, all);
+    }
+
+    /**
+     * Played games per player per week, scored under the league's scoring, in date order. The game set is
+     * {@link LockInService}'s: the All-Star game is no one's choice and a game with no minutes is no game.
+     */
+    private Map<String, Map<Integer, List<TradeLab.GameScore>>> scoredGames(LeagueRepository.LeagueRow league,
+                                                                            Set<String> wanted, Set<Integer> weeks) {
+        Map<String, Double> scoring = leagues.scoringOf(league.id());
+        SeasonBoxCache.Season box = boxCache.get(Sport.NBA, league.season());
+        Set<String> codes = NbaGameLines.seasonTeamCodes(box.teamGames());
+        Map<String, Map<Integer, List<PlayerGameRepository.SeasonGame>>> grouped = new HashMap<>();
+        for (PlayerGameRepository.SeasonGame g : box.games()) {
+            if (g.sleeperPlayerId() == null || !wanted.contains(g.sleeperPlayerId())) continue;
+            if (!weeks.contains(g.week())) continue;
+            if (!NbaGameLines.isTeamGame(g, codes)) continue;
+            if (AdvancedStats.num(g.stats(), "sp") <= 0) continue;
+            grouped.computeIfAbsent(g.sleeperPlayerId(), k -> new HashMap<>())
+                    .computeIfAbsent(g.week(), k -> new ArrayList<>()).add(g);
+        }
+        Comparator<PlayerGameRepository.SeasonGame> chrono = Comparator
+                .comparing(PlayerGameRepository.SeasonGame::gameDate).thenComparing(PlayerGameRepository.SeasonGame::gameId);
+        Map<String, Map<Integer, List<TradeLab.GameScore>>> out = new HashMap<>();
+        grouped.forEach((pid, byWeek) -> byWeek.forEach((w, gs) -> {
+            gs.sort(chrono);
+            List<TradeLab.GameScore> scored = new ArrayList<>();
+            for (PlayerGameRepository.SeasonGame g : gs) {
+                scored.add(new TradeLab.GameScore(g.gameDate(), gameScoring.score(scoring, g.stats())));
+            }
+            out.computeIfAbsent(pid, k -> new HashMap<>()).put(w, scored);
+        }));
+        return out;
     }
 
     // ------------------------------------------------------------------ availability
@@ -296,13 +396,32 @@ public class TradeLabService {
             }
         }
 
+        // Entered locks and the games to choose from: MY roster only, and only where the league has lock-ins.
+        Map<TradeLab.LockKey, java.time.LocalDate> entered = new HashMap<>();
+        Map<String, Map<Integer, List<TradeLab.GameScore>>> weekGames = Map.of();
+        if (lockInLeague) {
+            for (EnteredLockRepository.Row r : enteredLocks.forRoster(id, me)) {
+                entered.put(new TradeLab.LockKey(r.week(), me, r.playerId()), r.gameDate());
+            }
+            Set<String> mine = new HashSet<>(give);
+            for (TradeLab.Breakdown b : breakdowns) {
+                if (b.rosterId() == me && b.starters() != null) mine.addAll(b.starters());
+            }
+            weekGames = scoredGames(league, mine, new HashSet<>(ctx.weeks()));
+        }
+
         TradeLab.Inputs inputs = new TradeLab.Inputs(ctx.weeks(), breakdowns, new TreeSet<>(ctx.rosterPlayers().keySet()),
                 teamNames, me, partner, List.copyOf(give), List.copyOf(get), adds, opens, lockInLeague, lockWeeks,
-                lockReason, locks, basketball, gamesPlayed, weeksWithGames, byeWeeks, official);
+                lockReason, locks, basketball, gamesPlayed, weeksWithGames, byeWeeks, official, entered, weekGames);
         TradeLab.Result result = TradeLab.evaluate(inputs);
 
         Set<String> pickupIds = new LinkedHashSet<>();
-        for (TradeLab.WeekRow w : result.weeks()) for (TradeLab.Pickup p : w.pickups()) pickupIds.add(p.playerId());
+        for (TradeLab.WeekRow w : result.weeks()) {
+            for (TradeLab.Pickup p : w.pickups()) pickupIds.add(p.playerId());
+            // Entries the week note names (CR-04) need a name too.
+            for (TradeLab.EnteredNote n : w.enteredElsewhere()) pickupIds.add(n.playerId());
+            for (TradeLab.IgnoredEntry n : w.enteredIgnored()) pickupIds.add(n.playerId());
+        }
         Map<String, Player> pickupPlayers = pickupIds.isEmpty() ? Map.of() : players.byIds(sport, pickupIds);
         Map<String, String> pickupNames = new LinkedHashMap<>();
         for (String pid : pickupIds) pickupNames.put(pid, nameOf(pid, pickupPlayers.get(pid)));

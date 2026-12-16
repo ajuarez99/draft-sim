@@ -173,17 +173,29 @@ public final class WaiverPickupAttribution {
      */
     public static Optional<CompletedAdd> arrivalAsPickup(List<CompletedAdd> parsed, int week, int rosterId,
                                                          String playerId, Instant seasonOpensAt) {
+        CompletedAdd best = latestArrival(parsed, week, rosterId, playerId).orElse(null);
+        if (best == null) return Optional.empty(); // drafted, or never stored as added to this roster
+        if (!"WAIVER".equals(best.type()) && !"FREE_AGENT".equals(best.type())) return Optional.empty();
+        if (isPreseason(best, seasonOpensAt)) return Optional.empty();
+        if (week - best.week() >= PICKUP_WINDOW_WEEKS) return Optional.empty(); // the pickup has expired
+        return Optional.of(best);
+    }
+
+    /**
+     * His most recent completed add to {@code rosterId} by (week, createdAt) with {@code week <= week}, of any
+     * type (waiver, free agent, trade, commissioner). Empty for a drafted player. The first half of
+     * {@link #arrivalAsPickup}, shared with the trade lab, which needs the arrival time of a player however he
+     * arrived (spec 081 lock-entry).
+     */
+    public static Optional<CompletedAdd> latestArrival(List<CompletedAdd> parsed, int week, int rosterId,
+                                                       String playerId) {
         CompletedAdd best = null;
         for (CompletedAdd tx : parsed) {
             if (tx.week() > week) continue;
             if (!tx.playerId().equals(playerId) || tx.rosterId() != rosterId) continue;
             if (best == null || isMoreRecent(tx, best)) best = tx;
         }
-        if (best == null) return Optional.empty(); // drafted, or never stored as added to this roster
-        if (!"WAIVER".equals(best.type()) && !"FREE_AGENT".equals(best.type())) return Optional.empty();
-        if (isPreseason(best, seasonOpensAt)) return Optional.empty();
-        if (week - best.week() >= PICKUP_WINDOW_WEEKS) return Optional.empty(); // the pickup has expired
-        return Optional.of(best);
+        return Optional.ofNullable(best);
     }
 
     /** Added before opening day. An add with no stored time can't be placed, so it is not excluded. */

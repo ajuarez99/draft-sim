@@ -5,9 +5,14 @@ import Avatar from '../components/Avatar'
 import NotFound from '../components/NotFound'
 import HowThisWorks from '../components/HowThisWorks'
 import {
+  deleteTradeLabLock,
   getTradeLab,
   getTradeLabRosters,
+  putTradeLabLock,
   type TradeLabCell,
+  type TradeLabEnteredElsewhere,
+  type TradeLabEnteredIgnored,
+  type TradeLabGame,
   type TradeLabFlag,
   type TradeLabResult,
   type TradeLabRosters,
@@ -59,6 +64,22 @@ function asOfText(iso: string | null): string | null {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return null
   return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
+/** Option text for one game in the Fix lock select: "Sun 11/23 · 25.0", the last one labelled as the default. */
+export function gameOptionText(g: TradeLabGame, isLast: boolean): string {
+  return `${shortDay(g.date)} · ${num(g.points)}${isLast ? ' (last game, no lock)' : ''}`
+}
+
+/**
+ * Which game the select starts on: the entered one; else the game whose points the row shows (the feed's
+ * credit usually IS one game); else the last game.
+ */
+function startingGame(games: TradeLabGame[], points: number, entered: boolean, lockDate: string | null): string {
+  if (entered && lockDate) return lockDate
+  if (entered) return games[games.length - 1].date
+  const hit = games.find((g) => Math.abs(g.points - points) < 0.005)
+  return (hit ?? games[games.length - 1]).date
 }
 
 export function bottomLine(total: number | null, direction: TradeLabResult['direction']): string {
@@ -129,12 +150,19 @@ function Lab({ leagueId, rosters }: { leagueId: string; rosters: TradeLabRosters
   // no longer the one selected (or arriving after the page is gone) must not be shown. Every selection change
   // and unmount bumps this; a response only lands if the number it started with is still current.
   const seq = useRef(0)
+  // `epoch` counts selection changes (and unmount) only; `resultEpoch` is the epoch the result on screen was
+  // asked under. A lock save that finishes after the selection changed belongs to a result that is gone, and
+  // re-running its trade would take a fresh `seq` and show the OLD trade under the new picker (081 CR-01).
+  const epoch = useRef(0)
+  const resultEpoch = useRef(-1)
   useEffect(() => () => {
     seq.current += 1
+    epoch.current += 1
   }, [])
 
   const clear = () => {
     seq.current += 1
+    epoch.current += 1
     setBusy(false)
     setResult(null)
     setProblem(null)
@@ -148,13 +176,16 @@ function Lab({ leagueId, rosters }: { leagueId: string; rosters: TradeLabRosters
   function run() {
     if (!partner || give.length === 0 || get.length === 0) return
     const mine = ++seq.current
+    const askedAt = epoch.current
     setBusy(true)
     setProblem(null)
     getTradeLab(leagueId, { partner: partner.rosterId, give, get })
       .then((r) => {
         if (mine !== seq.current) return
-        if (r.available) setResult(r)
-        else {
+        if (r.available) {
+          resultEpoch.current = askedAt
+          setResult(r)
+        } else {
           setResult(null)
           setProblem(r.reason)
         }
@@ -167,6 +198,12 @@ function Lab({ leagueId, rosters }: { leagueId: string; rosters: TradeLabRosters
       .finally(() => {
         if (mine === seq.current) setBusy(false)
       })
+  }
+
+  // What a lock save or clear calls when it finishes: refresh only the result it belongs to.
+  const refreshAfterLockChange = () => {
+    if (resultEpoch.current !== epoch.current) return
+    run()
   }
 
   const asOf = asOfText(rosters.rostersAsOf)
@@ -218,7 +255,7 @@ function Lab({ leagueId, rosters }: { leagueId: string; rosters: TradeLabRosters
         </div>
         {problem && <p className="tl-error" role="alert">{problem}</p>}
       </section>
-      {result && <Report r={result} />}
+      {result && <Report r={result} leagueId={leagueId} onLockChanged={refreshAfterLockChange} />}
     </>
   )
 }
@@ -270,7 +307,7 @@ function PlayerChips({
   )
 }
 
-function Report({ r }: { r: TradeLabResult }) {
+function Report({ r, leagueId, onLockChanged }: { r: TradeLabResult; leagueId: string; onLockChanged: () => void }) {
   const names = useMemo(() => {
     const m = new Map<string, string>()
     for (const p of [...r.give, ...r.get]) m.set(p.playerId, p.name)
@@ -322,7 +359,7 @@ function Report({ r }: { r: TradeLabResult }) {
           </thead>
           <tbody>
             {r.weeks.map((w) => (
-              <WeekRow key={w.week} w={w} r={r} nameOf={nameOf} />
+              <WeekRow key={w.week} w={w} r={r} nameOf={nameOf} leagueId={leagueId} onLockChanged={onLockChanged} />
             ))}
           </tbody>
         </table>
@@ -351,7 +388,15 @@ export function missingPickupText(w: Pick<TradeLabWeek, 'missingPickups' | 'pick
   return `${spots}: no started pickup in the stored breakdown (${w.pickupsMade} made, ${w.pickupsVisible} visible)`
 }
 
-function WeekRow({ w, r, nameOf }: { w: TradeLabWeek; r: TradeLabResult; nameOf: (id: string) => string }) {
+function WeekRow({
+  w, r, nameOf, leagueId, onLockChanged,
+}: {
+  w: TradeLabWeek
+  r: TradeLabResult
+  nameOf: (id: string) => string
+  leagueId: string
+  onLockChanged: () => void
+}) {
   if (w.status === 'MISSING') {
     return (
       <tr className="tl-week tl-week-missing">
@@ -371,7 +416,7 @@ function WeekRow({ w, r, nameOf }: { w: TradeLabWeek; r: TradeLabResult; nameOf:
       <td data-label="You give">
         <ul className="tl-cells">
           {w.give.map((c) => (
-            <CellLine key={c.playerId} c={c} name={nameOf(c.playerId)} />
+            <CellLine key={c.playerId} c={c} name={nameOf(c.playerId)} fix={{ leagueId, week: w.week, onChanged: onLockChanged }} />
           ))}
           {w.pickups.map((p) => (
             <li key={`p${p.playerId}`} className="tl-cell tl-pickup">
@@ -379,8 +424,19 @@ function WeekRow({ w, r, nameOf }: { w: TradeLabWeek; r: TradeLabResult; nameOf:
               <span className="tl-pts mono">{num(p.points)}</span>
               <span className="tl-tags">
                 {p.lock && <span className="tl-lock">{lockText(p.lock)}</span>}
+                {p.entered && <EnteredTags points={p.points} feedPoints={p.feedPoints} />}
                 <span className="tl-flag">roster-spot pickup</span>
               </span>
+              <FixLock
+                leagueId={leagueId}
+                week={w.week}
+                playerId={p.playerId}
+                points={p.points}
+                entered={p.entered}
+                lock={p.lock}
+                games={p.games}
+                onChanged={onLockChanged}
+              />
             </li>
           ))}
           {w.missingPickups > 0 && (
@@ -420,11 +476,17 @@ function WeekRow({ w, r, nameOf }: { w: TradeLabWeek; r: TradeLabResult; nameOf:
         {w.running != null && <span className="mono">{signed(w.running)}</span>}
       </td>
     </tr>
-    {w.scoreMismatch && (
+    {(w.scoreMismatch || w.mine?.correctedTotal != null || w.enteredIgnored.length > 0) && (
       <tr className="tl-mismatch-row">
         <td colSpan={5} className="tl-mismatch small">
-          <ScoreNote s={w.mine} />
-          <ScoreNote s={w.partner} />
+          <ScoreNote s={w.mine} lockInLeague={r.lockInLeague} />
+          <ScoreNote s={w.partner} lockInLeague={r.lockInLeague} />
+          {w.enteredElsewhere.map((n) => (
+            <EnteredNoteLine key={`e${n.playerId}`} kind="elsewhere" n={n} leagueId={leagueId} week={w.week} onChanged={onLockChanged} />
+          ))}
+          {w.enteredIgnored.map((n) => (
+            <EnteredNoteLine key={`i${n.playerId}`} kind="ignored" n={n} leagueId={leagueId} week={w.week} onChanged={onLockChanged} />
+          ))}
         </td>
       </tr>
     )}
@@ -432,18 +494,178 @@ function WeekRow({ w, r, nameOf }: { w: TradeLabWeek; r: TradeLabResult; nameOf:
   )
 }
 
-function ScoreNote({ s }: { s: TradeLabScore | null }) {
-  if (!s || s.officialTotal == null || Math.abs(s.feedTotal - s.officialTotal) < 0.01) return null
+/**
+ * The week note, one of three wordings (lock-entry addendum). Entered locks on my side: my corrected total
+ * against the official one. Nothing entered and the feed disagrees with the official score: the feed's sum, the
+ * official score, and (in a lock-in league) the hint that a lock is probably wrong. Agreement says nothing.
+ */
+function ScoreNote({ s, lockInLeague }: { s: TradeLabScore | null; lockInLeague: boolean }) {
+  if (!s) return null
   const src = s.scoreSource === 'FEED' ? 'official' : SOURCE_WORDS[s.scoreSource]
+  if (s.correctedTotal != null) {
+    const off = s.officialTotal == null ? null : Math.abs(s.correctedTotal - s.officialTotal)
+    return (
+      <span className="tl-mm">
+        With your entered locks, your week adds to <span className="mono">{num(s.correctedTotal)}</span>
+        {s.officialTotal == null ? (
+          <>; no official score stored for this week to check against. </>
+        ) : (
+          <>
+            ; {src} is <span className="mono">{num(s.officialTotal)}</span>{' '}
+            {off != null && off < 0.01 ? <strong className="tl-match">✓ matches</strong> : <strong className="tl-off-by">off by {num(off ?? 0)}</strong>}
+            .{' '}
+          </>
+        )}
+      </span>
+    )
+  }
+  if (s.officialTotal == null || Math.abs(s.feedTotal - s.officialTotal) < 0.01) return null
   return (
     <span className="tl-mm">
-      {s.teamName}: Sleeper’s feed adds to <span className="mono">{num(s.feedTotal)}</span>, the {src} score is{' '}
-      <span className="mono">{num(s.officialTotal)}</span>.{' '}
+      Sleeper’s player credits for {s.teamName} add to <span className="mono">{num(s.feedTotal)}</span>; the {src} score is{' '}
+      <span className="mono">{num(s.officialTotal)}</span>.{lockInLeague ? ' Some locks below are probably wrong.' : ''}{' '}
     </span>
   )
 }
 
-function CellLine({ c, name }: { c: TradeLabCell; name: string }) {
+/**
+ * One entry the rows cannot show: either it counts in the corrected total although the player is on no row of
+ * this trade, or it was dropped because its game no longer matches. Either way it can be cleared from here.
+ */
+function EnteredNoteLine({
+  kind, n, leagueId, week, onChanged,
+}: {
+  kind: 'elsewhere' | 'ignored'
+  n: TradeLabEnteredElsewhere | TradeLabEnteredIgnored
+  leagueId: string
+  week: number
+  onChanged: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const clear = () => {
+    setBusy(true)
+    setErr(null)
+    deleteTradeLabLock(leagueId, { week, playerId: n.playerId })
+      .then(() => onChanged())
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <span className="tl-mm tl-entry-note">
+      {kind === 'elsewhere' && 'points' in n ? (
+        <>Also counted: your entered lock for {n.name} (<span className="mono">{num(n.points)}</span>). </>
+      ) : 'gameDate' in n ? (
+        <>Ignored: your entered lock for {n.name} on {shortDay(n.gameDate)} no longer matches one of his games. </>
+      ) : null}
+      <button type="button" className="action-button tl-fix" disabled={busy} onClick={clear}>Use Sleeper’s</button>
+      {err && <span className="tl-error small" role="alert"> {err}</span>}{' '}
+    </span>
+  )
+}
+
+/** "you entered" and what Sleeper's feed had, in words, beside an entered row. */
+function EnteredTags({ points, feedPoints }: { points: number; feedPoints: number | null }) {
+  // The entry can be the game the feed already credited; then there is nothing to contrast with.
+  const differs = feedPoints != null && Math.abs(feedPoints - points) >= 0.005
+  return (
+    <>
+      <span className="tl-flag tl-entered">you entered</span>
+      {differs && <span className="tl-flag">Sleeper had {num(feedPoints)}</span>}
+    </>
+  )
+}
+
+/**
+ * "Fix lock" on one of MY rows: pick the game that was really credited, save it, and the check re-runs. The
+ * roster is never sent; the server uses the caller's own. An error from the save shows inline.
+ */
+function FixLock({
+  leagueId, week, playerId, points, entered, lock, games, onChanged,
+}: {
+  leagueId: string
+  week: number
+  playerId: string
+  points: number
+  entered: boolean
+  lock: TradeLabCell['lock']
+  games: TradeLabGame[] | null
+  onChanged: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [pick, setPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  if (!games || games.length === 0) return null
+
+  const start = () => {
+    setPick(startingGame(games, points, entered, lock?.gameDate ?? null))
+    setErr(null)
+    setOpen(true)
+  }
+  const act = (call: () => Promise<void>) => {
+    setBusy(true)
+    setErr(null)
+    call()
+      .then(() => {
+        setOpen(false)
+        onChanged()
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
+
+  if (!open) {
+    return (
+      <span className="tl-fixrow">
+        <button type="button" className="action-button tl-fix" onClick={start}>Fix lock</button>
+      </span>
+    )
+  }
+  return (
+    <span className="tl-fixrow tl-fixing">
+      <label className="tl-fixlabel">
+        <span className="muted small">Game that was credited</span>
+        <select value={pick} disabled={busy} onChange={(e) => setPick(e.target.value)}>
+          {games.map((g, i) => (
+            <option key={g.date} value={g.date}>{gameOptionText(g, i === games.length - 1)}</option>
+          ))}
+        </select>
+      </label>
+      <span className="tl-fixbtns">
+        <button
+          type="button"
+          className="action-button tl-fix"
+          disabled={busy || pick === ''}
+          onClick={() => act(() => putTradeLabLock(leagueId, { week, playerId, gameDate: pick }))}
+        >
+          Save
+        </button>
+        {entered && (
+          <button
+            type="button"
+            className="action-button tl-fix"
+            disabled={busy}
+            onClick={() => act(() => deleteTradeLabLock(leagueId, { week, playerId }))}
+          >
+            Use Sleeper’s
+          </button>
+        )}
+        <button type="button" className="action-button tl-fix" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+      </span>
+      {err && <span className="tl-error small" role="alert">{err}</span>}
+    </span>
+  )
+}
+
+function CellLine({
+  c, name, fix,
+}: {
+  c: TradeLabCell
+  name: string
+  /** Set on my give cells only; the partner's cells carry no games and get no button. */
+  fix?: { leagueId: string; week: number; onChanged: () => void }
+}) {
   const tags: string[] = []
   for (const f of c.flags) {
     if (f === 'OTHER_TEAM') tags.push(c.heldBy ? `on ${c.heldBy.teamName}` : FLAG_TEXT[f])
@@ -457,13 +679,26 @@ function CellLine({ c, name }: { c: TradeLabCell; name: string }) {
     <li className="tl-cell">
       <span className="tl-who">{name}</span>
       <span className="tl-pts mono">{num(c.points)}</span>
-      {(tags.length > 0 || c.lock) && (
+      {(tags.length > 0 || c.lock || c.entered) && (
         <span className="tl-tags">
           {tags.map((t) => (
             <span key={t} className="tl-flag">{t}</span>
           ))}
           {c.lock && <span className="tl-lock">{lockText(c.lock)}</span>}
+          {c.entered && <EnteredTags points={c.points} feedPoints={c.feedPoints} />}
         </span>
+      )}
+      {fix && (
+        <FixLock
+          leagueId={fix.leagueId}
+          week={fix.week}
+          playerId={c.playerId}
+          points={c.points}
+          entered={c.entered}
+          lock={c.lock}
+          games={c.games}
+          onChanged={fix.onChanged}
+        />
       )}
     </li>
   )

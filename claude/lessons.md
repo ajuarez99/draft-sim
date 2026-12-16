@@ -1416,3 +1416,15 @@ window, would say "Waiting" forever, out of every total, though Kalshi had settl
 rule ("a later news item can buy again, the first bet is long closed"), whose reason stopped being true once a bet is
 held until the game ends. When an output goes, search for every condition that existed to serve it and ask whether its
 reason still holds (claude/kalshi-hold-to-settlement-code-review.md CR-01/CR-02, 2026-12-07).
+
+## 78. A callback a child captured passes the request-sequence guard, because the stale call takes a fresh sequence number
+
+The trade lab's Fix lock saved an entered lock and then called the parent's `run()` to re-check the trade. `run` is a
+closure over the picks of the render that drew the report, and a request-sequence guard (`++seq` at the start, "only
+land if still current" at the end) protects the fetch inside it. A save that finished after the user changed the
+partner or a chip still called that old `run`, which took a NEW sequence number, so it counted as the newest request,
+fetched the old trade and showed it under a picker for a different one. The guard checks that a response is the latest
+one started; it cannot tell that the call starting it is stale. A child-triggered refetch has to be checked against the
+result it belongs to: record a selection epoch (bumped on selection change and unmount) when a result lands, and have
+the callback do nothing unless the epoch is unchanged. Test it with the save held behind a deferred promise, a
+selection change, then the resolve (081 CR-01, lock-entry review, 2026-12-15).

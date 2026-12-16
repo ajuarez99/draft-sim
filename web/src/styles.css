@@ -8080,6 +8080,15 @@ td.rv-po { border-left: 1px dashed var(--line); }
 .tl-flag, .tl-lock { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--raised); color: var(--muted); }
 .tl-lock { color: var(--text); }
 .tl-sub { margin: 6px 0 0; }
+.tl-fixrow { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.tl-fixing { flex-direction: column; align-items: stretch; }
+.tl-fixlabel { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tl-fixlabel select { max-width: 100%; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
+.tl-fixbtns { display: flex; flex-wrap: wrap; gap: 6px; }
+.tl-fix { padding: 3px 12px; font-size: 12px; }
+.tl-entered { color: var(--you-text); }
+.tl-match { color: var(--up); }
+.tl-off-by { color: var(--down); }
 .tl-net { display: inline-block; padding: 2px 9px; border-radius: 999px; font-weight: 700; background: color-mix(in oklab, var(--panel) 85%, var(--muted) 15%); }
 .tl-net.tl-up { color: var(--up); background: color-mix(in oklab, var(--panel) 80%, var(--up) 20%); }
 .tl-net.tl-down { color: var(--down); background: color-mix(in oklab, var(--panel) 80%, var(--down) 20%); }
@@ -8095,5 +8104,7 @@ td.rv-po { border-left: 1px dashed var(--line); }
   .tl-table tbody th.tl-wk { font-size: 15px; color: var(--text); }
   .tl-table tbody td.tl-num { display: inline-block; margin-right: 18px; }
   .tl-team-name { max-width: 16ch; }
+  /* Touch targets: the Fix lock controls are 44px tall on a phone (Fix lock, Save, Use Sleeper's, Cancel, the select). */
+  .tl-fix, .tl-fixlabel select { min-height: 44px; min-width: 44px; }
 }
 .tx-trylab { margin: 0 0 10px; }

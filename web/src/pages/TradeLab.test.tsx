@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import TradeLab, { bottomLine, lockText, missingPickupText } from './TradeLab'
-import type { TradeLabCell, TradeLabResult, TradeLabRosters, TradeLabWeek } from '../api'
+import TradeLab, { bottomLine, gameOptionText, lockText, missingPickupText } from './TradeLab'
+import type { TradeLabCell, TradeLabPickup, TradeLabResult, TradeLabRosters, TradeLabScore, TradeLabWeek } from '../api'
 
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ sleeperLeagueId: 'L1' }),
@@ -9,9 +9,13 @@ vi.mock('react-router-dom', () => ({
 
 const getTradeLabRosters = vi.fn()
 const getTradeLab = vi.fn()
+const putTradeLabLock = vi.fn()
+const deleteTradeLabLock = vi.fn()
 vi.mock('../api', () => ({
   getTradeLabRosters: (...a: unknown[]) => getTradeLabRosters(...a),
   getTradeLab: (...a: unknown[]) => getTradeLab(...a),
+  putTradeLabLock: (...a: unknown[]) => putTradeLabLock(...a),
+  deleteTradeLabLock: (...a: unknown[]) => deleteTradeLabLock(...a),
 }))
 
 const rosters = (over: Partial<TradeLabRosters> = {}): TradeLabRosters => ({
@@ -49,11 +53,32 @@ const cell = (playerId: string, points: number, over: Partial<TradeLabCell> = {}
   heldBy: null,
   gamesPlayed: null,
   lock: null,
+  entered: false,
+  feedPoints: null,
+  games: null,
   ...over,
 })
 
-const score = (rosterId: number, teamName: string) =>
-  ({ rosterId, teamName, feedTotal: 100, officialTotal: null, scoreSource: 'FEED' }) as const
+const pickup = (playerId: string, name: string, points: number, over: Partial<TradeLabPickup> = {}): TradeLabPickup => ({
+  playerId,
+  name,
+  points,
+  lock: null,
+  entered: false,
+  feedPoints: null,
+  games: null,
+  ...over,
+})
+
+const score = (rosterId: number, teamName: string, over: Partial<TradeLabScore> = {}): TradeLabScore => ({
+  rosterId,
+  teamName,
+  feedTotal: 100,
+  officialTotal: null,
+  scoreSource: 'FEED',
+  correctedTotal: null,
+  ...over,
+})
 
 const week = (n: number, over: Partial<TradeLabWeek> = {}): TradeLabWeek => ({
   week: n,
@@ -74,6 +99,8 @@ const week = (n: number, over: Partial<TradeLabWeek> = {}): TradeLabWeek => ({
   mine: score(4, 'Popsharky'),
   partner: score(7, 'Hoop Dreams'),
   scoreMismatch: false,
+  enteredElsewhere: [],
+  enteredIgnored: [],
   ...over,
 })
 
@@ -117,6 +144,8 @@ describe('TradeLab', () => {
   beforeEach(() => {
     getTradeLabRosters.mockReset()
     getTradeLab.mockReset()
+    putTradeLabLock.mockReset()
+    deleteTradeLabLock.mockReset()
   })
 
   it('states why the lab is unavailable and offers no picker', async () => {
@@ -202,7 +231,7 @@ describe('TradeLab', () => {
         spotsLost: 1,
         weeks: [
           week(1, {
-            pickups: [{ playerId: 'p9', name: 'Some Streamer', points: 18.5, lock: null }],
+            pickups: [pickup('p9', 'Some Streamer', 18.5)],
             pickupsMade: 3,
             pickupsVisible: 1,
             giveTotal: 71,
@@ -225,8 +254,8 @@ describe('TradeLab', () => {
         weeks: [
           week(1, {
             pickups: [
-              { playerId: 'p9', name: 'Locked Streamer', points: 7, lock: { gameDate: '2026-12-02', lastGamePoints: 23 } },
-              { playerId: 'p8', name: 'Open Streamer', points: 9, lock: null },
+              pickup('p9', 'Locked Streamer', 7, { lock: { gameDate: '2026-12-02', lastGamePoints: 23 } }),
+              pickup('p8', 'Open Streamer', 9),
             ],
           }),
         ],
@@ -282,14 +311,14 @@ describe('TradeLab', () => {
         weeks: [
           week(1, {
             scoreMismatch: true,
-            mine: { rosterId: 4, teamName: 'Popsharky', feedTotal: 142.5, officialTotal: 140, scoreSource: 'COMMISSIONER' },
+            mine: score(4, 'Popsharky', { feedTotal: 142.5, officialTotal: 140, scoreSource: 'COMMISSIONER' }),
           }),
         ],
         weeksCounted: 1,
         throughWeek: 1,
       }),
     )
-    const note = screen.getByText(/Sleeper’s feed adds to/).closest('td')!
+    const note = screen.getByText(/Sleeper’s player credits for Popsharky add to/).closest('td')!
     expect(note).toHaveTextContent('Popsharky')
     expect(note).toHaveTextContent('142.5')
     expect(note).toHaveTextContent('140.0')
@@ -392,5 +421,241 @@ describe('TradeLab', () => {
 
   it('formats a lock as weekday, date and last-game points', () => {
     expect(lockText({ gameDate: '2026-12-02', lastGamePoints: 38.5 })).toBe('locked Wed 12/2 · last game 38.5')
+  })
+
+  // ---------------------------------------------------------------- lock entry (081 addendum)
+
+  const SHAI_GAMES = [
+    { date: '2026-11-23', points: 33 },
+    { date: '2026-11-26', points: 26.5 },
+    { date: '2026-11-28', points: 22.5 },
+  ]
+  const lockLeague = (w: TradeLabWeek) => result({ lockInLeague: true, weeks: [w], weeksCounted: 1, throughWeek: 1 })
+
+  it('words the game choices with the last one labelled as no lock', () => {
+    expect(gameOptionText({ date: '2026-11-23', points: 25 }, false)).toBe('Mon 11/23 · 25.0')
+    expect(gameOptionText({ date: '2026-11-28', points: 22.5 }, true)).toBe('Sat 11/28 · 22.5 (last game, no lock)')
+  })
+
+  it('saves the chosen game, then re-runs the same trade check', async () => {
+    const w = week(1, { give: [cell('p1', 33, { games: SHAI_GAMES })] })
+    await runCheck(lockLeague(w))
+    expect(getTradeLab).toHaveBeenCalledTimes(1)
+    putTradeLabLock.mockResolvedValue(undefined)
+    getTradeLab.mockResolvedValue(
+      lockLeague(
+        week(1, {
+          give: [
+            cell('p1', 22.5, {
+              entered: true,
+              feedPoints: 33,
+              games: SHAI_GAMES,
+              lock: null,
+            }),
+          ],
+        }),
+      ),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Fix lock' }))
+    const select = screen.getByLabelText('Game that was credited') as HTMLSelectElement
+    // Starts on the game whose points the row shows (33.0, 11/23); the last game carries the no-lock label.
+    expect(select.value).toBe('2026-11-23')
+    expect(within(select).getByText('Sat 11/28 · 22.5 (last game, no lock)')).toBeInTheDocument()
+    fireEvent.change(select, { target: { value: '2026-11-28' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(putTradeLabLock).toHaveBeenCalledWith('L1', { week: 1, playerId: 'p1', gameDate: '2026-11-28' }))
+    await waitFor(() => expect(getTradeLab).toHaveBeenCalledTimes(2))
+    expect(getTradeLab).toHaveBeenLastCalledWith('L1', { partner: 7, give: ['p1'], get: ['p2'] })
+    expect(await screen.findByText('you entered')).toBeInTheDocument()
+    expect(screen.getByText('Sleeper had 33.0')).toBeInTheDocument()
+    expect(screen.getByText('22.5')).toBeInTheDocument()
+  })
+
+  it('offers Use Sleeper’s only on an entered row, and it deletes and re-runs', async () => {
+    await runCheck(lockLeague(week(1, { give: [cell('p1', 33, { games: SHAI_GAMES })] })))
+    fireEvent.click(screen.getByRole('button', { name: 'Fix lock' }))
+    expect(screen.queryByRole('button', { name: 'Use Sleeper’s' })).toBeNull()
+  })
+
+  it('on an entered row Use Sleeper’s calls DELETE with the week and player', async () => {
+    const entered = week(1, {
+      give: [cell('p1', 22.5, { entered: true, feedPoints: 33, games: SHAI_GAMES, lock: null })],
+    })
+    await runCheck(lockLeague(entered))
+    deleteTradeLabLock.mockResolvedValue(undefined)
+    fireEvent.click(screen.getByRole('button', { name: 'Fix lock' }))
+    expect((screen.getByLabelText('Game that was credited') as HTMLSelectElement).value).toBe('2026-11-28')
+    fireEvent.click(screen.getByRole('button', { name: 'Use Sleeper’s' }))
+    await waitFor(() => expect(deleteTradeLabLock).toHaveBeenCalledWith('L1', { week: 1, playerId: 'p1' }))
+    await waitFor(() => expect(getTradeLab).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows a refused save inline and does not re-run the check', async () => {
+    await runCheck(lockLeague(week(1, { give: [cell('p1', 33, { games: SHAI_GAMES })] })))
+    putTradeLabLock.mockRejectedValue(new Error('That is not one of this player’s games that week on your roster.'))
+    fireEvent.click(screen.getByRole('button', { name: 'Fix lock' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('That is not one of this player’s games')
+    expect(getTradeLab).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts Fix lock on my give rows and charged pickups, never on the partner’s cells', async () => {
+    await runCheck(
+      lockLeague(
+        week(1, {
+          give: [cell('p1', 33, { games: SHAI_GAMES })],
+          pickups: [pickup('p9', 'Some Streamer', 7, { games: [{ date: '2026-11-24', points: 7 }] })],
+          get: [cell('p2', 30), cell('p3', 21)],
+        }),
+      ),
+    )
+    expect(screen.getAllByRole('button', { name: 'Fix lock' })).toHaveLength(2)
+    const table = within(screen.getByRole('table'))
+    const give = table.getByText('Shai Gilgeous-Alexander').closest('li')!
+    expect(within(give).getByRole('button', { name: 'Fix lock' })).toBeInTheDocument()
+    const streamer = screen.getByText('+ Some Streamer').closest('li')!
+    expect(within(streamer).getByRole('button', { name: 'Fix lock' })).toBeInTheDocument()
+    const embiid = table.getByText('Joel Embiid').closest('li')!
+    expect(within(embiid).queryByRole('button')).toBeNull()
+  })
+
+  it('offers no Fix lock when the league has no games to choose from', async () => {
+    await runCheck(result())
+    expect(screen.queryByRole('button', { name: 'Fix lock' })).toBeNull()
+  })
+
+  it('words the week note: nothing entered and the feed disagrees', async () => {
+    await runCheck(
+      lockLeague(
+        week(1, {
+          scoreMismatch: true,
+          mine: score(4, 'Popsharky', { feedTotal: 244, officialTotal: 245.5, scoreSource: 'OFFICIAL' }),
+        }),
+      ),
+    )
+    const note = screen.getByText(/Sleeper’s player credits for Popsharky/).closest('td')!
+    expect(note).toHaveTextContent(
+      'Sleeper’s player credits for Popsharky add to 244.0; the official score is 245.5. Some locks below are probably wrong.',
+    )
+  })
+
+  it('words the week note: the partner gets the same sentence, with no entered-lock claim', async () => {
+    await runCheck(
+      lockLeague(
+        week(1, {
+          scoreMismatch: true,
+          partner: score(7, 'Hoop Dreams', { feedTotal: 120, officialTotal: 118, scoreSource: 'OFFICIAL' }),
+        }),
+      ),
+    )
+    const note = screen.getByText(/Sleeper’s player credits for Hoop Dreams/).closest('td')!
+    expect(note).toHaveTextContent('Sleeper’s player credits for Hoop Dreams add to 120.0; the official score is 118.0.')
+    expect(note).not.toHaveTextContent('With your entered locks')
+  })
+
+  it('words the week note: entered locks that match the official score', async () => {
+    await runCheck(
+      lockLeague(
+        week(1, {
+          scoreMismatch: true,
+          mine: score(4, 'Popsharky', { feedTotal: 244, officialTotal: 245.5, scoreSource: 'OFFICIAL', correctedTotal: 245.5 }),
+        }),
+      ),
+    )
+    const note = screen.getByText(/With your entered locks/).closest('td')!
+    expect(note).toHaveTextContent('With your entered locks, your week adds to 245.5; official is 245.5 ✓ matches')
+  })
+
+  it('words the week note: entered locks that are still off, and no official score to check against', async () => {
+    await runCheck(
+      lockLeague(
+        week(1, {
+          scoreMismatch: true,
+          mine: score(4, 'Popsharky', { feedTotal: 244, officialTotal: 245.5, scoreSource: 'OFFICIAL', correctedTotal: 248 }),
+        }),
+      ),
+    )
+    expect(screen.getByText(/With your entered locks/).closest('td')).toHaveTextContent(
+      'With your entered locks, your week adds to 248.0; official is 245.5 off by 2.5',
+    )
+  })
+
+  it('says there is no official score to check entered locks against, even when the feed has no mismatch', async () => {
+    await runCheck(
+      lockLeague(week(1, { scoreMismatch: false, mine: score(4, 'Popsharky', { correctedTotal: 120.5 }) })),
+    )
+    expect(screen.getByText(/With your entered locks/).closest('td')).toHaveTextContent(
+      'With your entered locks, your week adds to 120.5; no official score stored for this week to check against.',
+    )
+  })
+
+  it('writes no note when nothing is entered and the feed matches', async () => {
+    await runCheck(lockLeague(week(1, { mine: score(4, 'Popsharky', { feedTotal: 100, officialTotal: 100, scoreSource: 'OFFICIAL' }) })))
+    expect(screen.queryByText(/player credits for/)).toBeNull()
+    expect(screen.queryByText(/With your entered locks/)).toBeNull()
+  })
+  it('CR-01: a save that finishes after the selection changed does not re-run the old trade or show it', async () => {
+    const w = week(1, { give: [cell('p1', 33, { games: SHAI_GAMES })] })
+    await runCheck(lockLeague(w))
+    expect(getTradeLab).toHaveBeenCalledTimes(1)
+    let resolveSave: () => void = () => {}
+    putTradeLabLock.mockReturnValueOnce(new Promise<void>((res) => { resolveSave = res }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fix lock' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(putTradeLabLock).toHaveBeenCalledTimes(1))
+    // Still saving: the user swaps Embiid for Mitchell, which clears the report.
+    fireEvent.click(screen.getByRole('button', { name: /Joel Embiid/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Davion Mitchell/ }))
+    expect(screen.queryByTestId('tl-bottom-line')).toBeNull()
+    resolveSave()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    // The stale refresh was skipped: no second request, no old report under the new picker.
+    expect(getTradeLab).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('tl-bottom-line')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check this trade' })).toBeEnabled()
+  })
+
+  it('still refreshes after a save when the selection did not change', async () => {
+    const w = week(1, { give: [cell('p1', 33, { games: SHAI_GAMES })] })
+    await runCheck(lockLeague(w))
+    putTradeLabLock.mockResolvedValue(undefined)
+    fireEvent.click(screen.getByRole('button', { name: 'Fix lock' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(getTradeLab).toHaveBeenCalledTimes(2))
+  })
+
+  it('does not print Sleeper had X when X equals the entered points', async () => {
+    const same = week(1, { give: [cell('p1', 33, { entered: true, feedPoints: 33, games: SHAI_GAMES })] })
+    await runCheck(lockLeague(same))
+    expect(screen.getByText('you entered')).toBeInTheDocument()
+    expect(screen.queryByText(/Sleeper had/)).toBeNull()
+  })
+
+  it('CR-04: names an entry on no row of the trade, and clearing it deletes then refreshes', async () => {
+    const w = week(1, {
+      mine: score(4, 'Popsharky', { correctedTotal: 129 }),
+      enteredElsewhere: [{ playerId: 'p9', name: 'Luke Kornet', points: 25, feedPoints: 4 }],
+    })
+    await runCheck(lockLeague(w))
+    expect(screen.getByText(/Also counted: your entered lock for Luke Kornet/).closest('td')).toHaveTextContent(
+      'Also counted: your entered lock for Luke Kornet (25.0).',
+    )
+    deleteTradeLabLock.mockResolvedValue(undefined)
+    const btn = within(screen.getByText(/Also counted/).closest('span')!).getByRole('button', { name: 'Use Sleeper’s' })
+    fireEvent.click(btn)
+    await waitFor(() => expect(deleteTradeLabLock).toHaveBeenCalledWith('L1', { week: 1, playerId: 'p9' }))
+    await waitFor(() => expect(getTradeLab).toHaveBeenCalledTimes(2))
+  })
+
+  it('CR-04: says an entry was ignored because its game no longer matches, with a way to clear it', async () => {
+    const w = week(1, { enteredIgnored: [{ playerId: 'p1', name: 'Shai Gilgeous-Alexander', gameDate: '2026-11-24' }] })
+    await runCheck(lockLeague(w))
+    expect(screen.getByText(/Ignored: your entered lock/).closest('td')).toHaveTextContent(
+      'Ignored: your entered lock for Shai Gilgeous-Alexander on Tue 11/24 no longer matches one of his games.',
+    )
+    expect(screen.getByRole('button', { name: 'Use Sleeper’s' })).toBeInTheDocument()
   })
 })
